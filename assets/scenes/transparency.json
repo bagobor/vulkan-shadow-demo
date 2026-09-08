@@ -1,0 +1,34 @@
+{
+  "name": "Transparency and shadows",
+
+  "materials": {
+    "floor": { "color": [0.38, 0.39, 0.41], "metallic": 0.0, "roughness": 0.80 },
+    "slab":  { "color": [0.55, 0.85, 0.95], "metallic": 0.0, "roughness": 0.10, "transparency": 0.75 },
+    "amber": { "color": [0.95, 0.62, 0.16], "metallic": 0.0, "roughness": 0.25, "transparency": 0.55 },
+    "frost": { "color": [0.80, 0.86, 0.92], "metallic": 0.0, "roughness": 0.30, "transparency": 0.55, "blur": 0.85 }
+  },
+
+  "objects": [
+    { "primitive": "plane", "material": "floor", "scale": [220, 1, 220], "grid": true },
+
+    "A wide transparent slab held above the ground: it should cast a light, tinted shadow.",
+    { "primitive": "box", "material": "slab", "position": [0, 7, 0], "scale": [44, 1.5, 44] },
+
+    "Opaque pillars standing on the slab: their shadows land on the slab itself.",
+    { "primitive": "box", "position": [-12, 13, -8], "scale": [5, 11, 5],
+      "material": { "color": [0.85, 0.35, 0.30], "roughness": 0.6 } },
+    { "primitive": "box", "position": [10, 13, 6], "scale": [5, 11, 5],
+      "material": { "color": [0.30, 0.75, 0.45], "roughness": 0.6 } },
+
+    "Stacked transparent panes, so overlapping casters compound their shadow.",
+    { "primitive": "box", "material": "amber", "position": [-26, 5, 22], "scale": [12, 10, 2] },
+    { "primitive": "box", "material": "amber", "position": [-20, 5, 26], "scale": [12, 10, 2] },
+
+    "A frosted pane: same transparency as the slab, but its shadow edge is soft.",
+    { "primitive": "box", "material": "frost", "position": [26, 11, 20], "scale": [14, 1, 14] },
+
+    "An opaque reference block, to compare a solid shadow against the transparent ones.",
+    { "primitive": "box", "position": [30, 4, -20], "scale": [8, 8, 8],
+      "material": { "color": [0.88, 0.88, 0.88], "roughness": 0.9 } }
+  ]
+}

@@ -1,0 +1,57 @@
+{
+  "name": "Material test",
+
+  "materials": {
+    "floor": { "color": [0.32, 0.33, 0.36], "metallic": 0.0, "roughness": 0.75 }
+  },
+
+  "objects": [
+    { "primitive": "plane", "material": "floor", "scale": [220, 1, 220], "grid": true },
+
+    "Metals: roughness rising left to right.",
+    { "primitive": "sphere", "position": [-21, 3.5, -7], "scale": [7,7,7],
+      "material": { "color": [0.90, 0.91, 0.92], "metallic": 1.0, "roughness": 0.05 } },
+    { "primitive": "sphere", "position": [-14, 3.5, -7], "scale": [7,7,7],
+      "material": { "color": [0.90, 0.91, 0.92], "metallic": 1.0, "roughness": 0.20 } },
+    { "primitive": "sphere", "position": [-7, 3.5, -7], "scale": [7,7,7],
+      "material": { "color": [0.90, 0.91, 0.92], "metallic": 1.0, "roughness": 0.35 } },
+    { "primitive": "sphere", "position": [0, 3.5, -7], "scale": [7,7,7],
+      "material": { "color": [0.90, 0.91, 0.92], "metallic": 1.0, "roughness": 0.50 } },
+    { "primitive": "sphere", "position": [7, 3.5, -7], "scale": [7,7,7],
+      "material": { "color": [0.90, 0.91, 0.92], "metallic": 1.0, "roughness": 0.65 } },
+    { "primitive": "sphere", "position": [14, 3.5, -7], "scale": [7,7,7],
+      "material": { "color": [0.90, 0.91, 0.92], "metallic": 1.0, "roughness": 0.80 } },
+    { "primitive": "sphere", "position": [21, 3.5, -7], "scale": [7,7,7],
+      "material": { "color": [0.90, 0.91, 0.92], "metallic": 1.0, "roughness": 0.95 } },
+
+    "The same sweep for a dielectric, for direct comparison.",
+    { "primitive": "sphere", "position": [-21, 3.5, 4], "scale": [7,7,7],
+      "material": { "color": [0.72, 0.25, 0.22], "metallic": 0.0, "roughness": 0.05 } },
+    { "primitive": "sphere", "position": [-14, 3.5, 4], "scale": [7,7,7],
+      "material": { "color": [0.72, 0.25, 0.22], "metallic": 0.0, "roughness": 0.20 } },
+    { "primitive": "sphere", "position": [-7, 3.5, 4], "scale": [7,7,7],
+      "material": { "color": [0.72, 0.25, 0.22], "metallic": 0.0, "roughness": 0.35 } },
+    { "primitive": "sphere", "position": [0, 3.5, 4], "scale": [7,7,7],
+      "material": { "color": [0.72, 0.25, 0.22], "metallic": 0.0, "roughness": 0.50 } },
+    { "primitive": "sphere", "position": [7, 3.5, 4], "scale": [7,7,7],
+      "material": { "color": [0.72, 0.25, 0.22], "metallic": 0.0, "roughness": 0.65 } },
+    { "primitive": "sphere", "position": [14, 3.5, 4], "scale": [7,7,7],
+      "material": { "color": [0.72, 0.25, 0.22], "metallic": 0.0, "roughness": 0.80 } },
+    { "primitive": "sphere", "position": [21, 3.5, 4], "scale": [7,7,7],
+      "material": { "color": [0.72, 0.25, 0.22], "metallic": 0.0, "roughness": 0.95 } },
+
+    "Transparency rising left to right.",
+    { "primitive": "box", "position": [-17, 4, 16], "scale": [8,8,8],
+      "material": { "color": [0.55, 0.80, 0.90], "roughness": 0.10, "transparency": 0.20 } },
+    { "primitive": "box", "position": [-5, 4, 16], "scale": [8,8,8],
+      "material": { "color": [0.55, 0.80, 0.90], "roughness": 0.10, "transparency": 0.45 } },
+    { "primitive": "box", "position": [7, 4, 16], "scale": [8,8,8],
+      "material": { "color": [0.55, 0.80, 0.90], "roughness": 0.10, "transparency": 0.70 } },
+    { "primitive": "box", "position": [19, 4, 16], "scale": [8,8,8],
+      "material": { "color": [0.55, 0.80, 0.90], "roughness": 0.10, "transparency": 0.90 } },
+
+    "A cylinder behind, so there is something to see through the boxes.",
+    { "primitive": "cylinder", "position": [1, 6, 30], "scale": [8,12,8],
+      "material": { "color": [1.00, 0.78, 0.34], "metallic": 1.0, "roughness": 0.25 } }
+  ]
+}

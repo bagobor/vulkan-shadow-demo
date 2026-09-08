@@ -1,0 +1,95 @@
+{
+  "name": "Materials on a plane",
+
+  "materials": {
+    "concrete": { "color": [0.42, 0.44, 0.47], "metallic": 0.0, "roughness": 0.85 },
+    "steel":    { "color": [0.78, 0.80, 0.83], "metallic": 1.0, "roughness": 0.30 },
+    "copper":   { "color": [0.95, 0.64, 0.54], "metallic": 1.0, "roughness": 0.35 },
+    "gold":     { "color": [1.00, 0.78, 0.34], "metallic": 1.0, "roughness": 0.22 },
+    "paint":    { "color": [0.55, 0.35, 0.72], "metallic": 0.0, "roughness": 0.45 },
+    "rubber":   { "color": [0.18, 0.19, 0.21], "metallic": 0.0, "roughness": 0.95 },
+
+    "glass":    { "color": [0.60, 0.80, 0.88], "metallic": 0.0, "roughness": 0.06, "transparency": 0.80 },
+    "amber":    { "color": [0.95, 0.62, 0.16], "metallic": 0.0, "roughness": 0.25, "transparency": 0.55 },
+    "smoke":    { "color": [0.20, 0.20, 0.24], "metallic": 0.0, "roughness": 0.50, "transparency": 0.65 },
+
+    "roseFrost":  { "color": [0.95, 0.35, 0.45], "metallic": 0.0, "roughness": 0.10, "transparency": 0.60, "blur": 0.85 },
+    "jadeFrost":  { "color": [0.25, 0.90, 0.55], "metallic": 0.0, "roughness": 0.10, "transparency": 0.60, "blur": 0.55 },
+    "azureFrost": { "color": [0.30, 0.50, 0.95], "metallic": 0.0, "roughness": 0.10, "transparency": 0.60, "blur": 1.00 }
+  },
+
+  "objects": [
+    { "primitive": "plane", "material": "concrete", "scale": [220, 1, 220], "grid": true },
+
+    "A row of metals, left to right from mirror-smooth to fully rough.",
+    { "primitive": "sphere", "position": [-24, 3.5, -8], "scale": [7, 7, 7],
+      "material": { "color": [0.78, 0.80, 0.83], "metallic": 1.0, "roughness": 0.05 } },
+    { "primitive": "sphere", "position": [-16, 3.5, -8], "scale": [7, 7, 7],
+      "material": { "color": [0.78, 0.80, 0.83], "metallic": 1.0, "roughness": 0.20 } },
+    { "primitive": "sphere", "position": [-8, 3.5, -8], "scale": [7, 7, 7],
+      "material": { "color": [0.78, 0.80, 0.83], "metallic": 1.0, "roughness": 0.35 } },
+    { "primitive": "sphere", "position": [0, 3.5, -8], "scale": [7, 7, 7],
+      "material": { "color": [0.78, 0.80, 0.83], "metallic": 1.0, "roughness": 0.50 } },
+    { "primitive": "sphere", "position": [8, 3.5, -8], "scale": [7, 7, 7],
+      "material": { "color": [0.78, 0.80, 0.83], "metallic": 1.0, "roughness": 0.65 } },
+    { "primitive": "sphere", "position": [16, 3.5, -8], "scale": [7, 7, 7],
+      "material": { "color": [0.78, 0.80, 0.83], "metallic": 1.0, "roughness": 0.80 } },
+    { "primitive": "sphere", "position": [24, 3.5, -8], "scale": [7, 7, 7],
+      "material": { "color": [0.78, 0.80, 0.83], "metallic": 1.0, "roughness": 0.95 } },
+
+    "The same sweep for a dielectric, so the two can be compared directly.",
+    { "primitive": "sphere", "position": [-24, 3.5, -20], "scale": [7, 7, 7],
+      "material": { "color": [0.55, 0.35, 0.72], "metallic": 0.0, "roughness": 0.05 } },
+    { "primitive": "sphere", "position": [-16, 3.5, -20], "scale": [7, 7, 7],
+      "material": { "color": [0.55, 0.35, 0.72], "metallic": 0.0, "roughness": 0.20 } },
+    { "primitive": "sphere", "position": [-8, 3.5, -20], "scale": [7, 7, 7],
+      "material": { "color": [0.55, 0.35, 0.72], "metallic": 0.0, "roughness": 0.35 } },
+    { "primitive": "sphere", "position": [0, 3.5, -20], "scale": [7, 7, 7],
+      "material": { "color": [0.55, 0.35, 0.72], "metallic": 0.0, "roughness": 0.50 } },
+    { "primitive": "sphere", "position": [8, 3.5, -20], "scale": [7, 7, 7],
+      "material": { "color": [0.55, 0.35, 0.72], "metallic": 0.0, "roughness": 0.65 } },
+    { "primitive": "sphere", "position": [16, 3.5, -20], "scale": [7, 7, 7],
+      "material": { "color": [0.55, 0.35, 0.72], "metallic": 0.0, "roughness": 0.80 } },
+    { "primitive": "sphere", "position": [24, 3.5, -20], "scale": [7, 7, 7],
+      "material": { "color": [0.55, 0.35, 0.72], "metallic": 0.0, "roughness": 0.95 } },
+
+    "Metals with their own base colours.",
+    { "primitive": "cylinder", "material": "copper", "position": [-26, 5, -6], "scale": [6, 10, 6] },
+    { "primitive": "cylinder", "material": "gold",   "position": [26, 6, -6],  "scale": [5, 12, 5] },
+    { "primitive": "box",      "material": "rubber", "position": [-22, 3, 8],  "scale": [7, 6, 7],
+      "rotation": [0, 25, 0] },
+
+    "Transparent objects, drawn after everything opaque and sorted back to front.",
+    { "primitive": "sphere",   "material": "glass", "position": [8, 5, 6],   "scale": [10, 10, 10] },
+    { "primitive": "box",      "material": "amber", "position": [-8, 4, 12], "scale": [7, 8, 7],
+      "rotation": [0, -20, 0] },
+    { "primitive": "cylinder", "material": "smoke", "position": [20, 5, 14], "scale": [7, 10, 7] },
+
+    "Coloured frosted glass: each tints the light it lets through, softens the",
+    "shadow it casts, and blurs the view of whatever is behind it. Upright, so",
+    "the metal spheres behind them are worth looking through.",
+    { "primitive": "box", "material": "roseFrost",  "position": [-38, 7, 30], "scale": [13, 14, 1],
+      "rotation": [0, 22, 0] },
+    { "primitive": "box", "material": "jadeFrost",  "position": [-21, 7, 34], "scale": [13, 14, 1] },
+    { "primitive": "box", "material": "azureFrost", "position": [-4, 7, 32],  "scale": [13, 14, 1],
+      "rotation": [0, -16, 0] },
+
+    "One flat overhead, so the softened, tinted shadow lands where it is seen.",
+    { "primitive": "box", "material": "jadeFrost", "position": [30, 19, 8], "scale": [16, 1, 16] }
+  ],
+
+  "scatter": [
+    {
+      "//": "The original field of random boxes, kept as a procedural block.",
+      "primitive": "box",
+      "count": 170,
+      "seed": 1337,
+      "area": 95,
+      "materials": ["concrete", "paint", "steel", "rubber"],
+      "randomHue": true,
+      "randomYaw": true,
+      "sitOnGround": true,
+      "scale": { "min": [0.9, 1.0, 0.9], "max": [4.0, 9.0, 4.0] }
+    }
+  ]
+}

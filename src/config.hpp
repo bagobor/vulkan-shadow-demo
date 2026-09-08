@@ -1,0 +1,76 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+namespace vsd {
+
+// Animated point lights, each casting its own omnidirectional shadow. They all
+// share one cube-array shadow map, so this is also how many six-face cubes the
+// shadow pass fills every frame.
+constexpr uint32_t kLightCount = 3;
+
+struct Config {
+    uint32_t windowWidth  = 1600;
+    uint32_t windowHeight = 900;
+
+    // Scene. The JSON file defines materials, objects and any procedural
+    // "scatter" blocks; boxCount/seed override a scatter block when non-zero.
+    std::string scenePath = "default";
+    uint32_t    boxCount  = 0;
+    uint32_t    seed      = 0;
+
+    // Shadows
+    bool     multiview      = true;   // one render pass for all 6 faces, if supported
+    // Transparent objects cast partial, colour-tinted shadows via extra channels in
+    // the shadow cube. Off => they cast nothing, and the cube stays R32_SFLOAT.
+    bool     transparentShadows = true;
+    // Frosted (blur > 0) transparent objects soften the shadow they cast, via a
+    // second scatter channel in the shadow pass. Off => they still tint, but
+    // their shadow edge stays as sharp as clear glass.
+    bool     shadowSoftening    = true;
+    // Scatter kernel width at full frosting, in shadow texels. The receiver
+    // widens its transmittance lookup by this much, scaled by blur.
+    float    frostTexelRadius   = 40.0f;
+
+    // Frosted materials also blur the view *through* them, which needs the
+    // opaque scene behind the surface as a texture. Off => frosted glass still
+    // softens its shadow, but you see through it sharply.
+    bool     refraction    = true;
+    // The backdrop is only ever read blurred, so it is kept small - see
+    // Renderer::kBackdropScale for why the first step down is exactly a half.
+    // Off by default: measured slower on tile-based GPUs, which already discard
+    // occluded fragments in hardware. Usually a win on immediate-mode desktop
+    // GPUs, so it is one flag away.
+    bool     depthPrepass   = false;  // depth-only subpass before shading
+    bool     stats          = false;  // report per-pass GPU time on exit
+    // Per cube face, per light. Three lights means eighteen faces, so this is
+    // deliberately lower than a single-light renderer would pick: at 1024 the
+    // cube array alone would be 300 MB across both frames in flight.
+    uint32_t shadowSize     = 512;
+    float    shadowFar      = 300.0f; // must cover the whole ground plane
+    float    shadowNear     = 0.5f;
+    float    constBias      = 0.0015f;
+    float    normalBias     = 0.08f;
+    float    pcfTexelRadius = 1.5f;   // filter kernel width, in shadow texels
+
+    // HDR. The scene always renders into a floating-point target and is
+    // tonemapped once at the end; this asks for an HDR *swapchain* on top of
+    // that, so the tonemapped result is delivered in a wide colour space
+    // instead of 8-bit sRGB.
+    bool  hdrOutput = false;
+    // Linear scale applied before the tonemap curve. 1 reproduces the exposure
+    // the per-fragment tonemap used to give.
+    float exposure  = 1.0f;
+
+    // Presentation
+    uint32_t msaaSamples = 4;      // 1, 2, 4 or 8 (clamped to what the GPU supports)
+    bool     vsync       = true;
+    bool     validation  = false;  // -DDEMO_DEBUG flips the default in main()
+
+    // Headless-ish smoke testing
+    int         frameLimit = 0;    // 0 = run until the window closes
+    std::string screenshotPath;    // writes a .bmp of the final frame
+};
+
+}  // namespace vsd

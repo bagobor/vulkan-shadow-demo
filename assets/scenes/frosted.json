@@ -1,0 +1,34 @@
+{
+  "name": "Frosted glass",
+
+  "materials": {
+    "floor": { "color": [0.55, 0.56, 0.58], "metallic": 0.0, "roughness": 0.90 },
+    "red":   { "color": [0.88, 0.25, 0.22], "metallic": 0.0, "roughness": 0.50 },
+    "green": { "color": [0.22, 0.80, 0.42], "metallic": 0.0, "roughness": 0.50 },
+    "blue":  { "color": [0.25, 0.42, 0.90], "metallic": 0.0, "roughness": 0.50 },
+
+    "clear": { "color": [0.88, 0.92, 0.95], "roughness": 0.08, "transparency": 0.75, "blur": 0.00 },
+    "hazy":  { "color": [0.88, 0.92, 0.95], "roughness": 0.08, "transparency": 0.75, "blur": 0.45 },
+    "milky": { "color": [0.88, 0.92, 0.95], "roughness": 0.08, "transparency": 0.75, "blur": 1.00 }
+  },
+
+  "objects": [
+    { "primitive": "plane", "material": "floor", "scale": [220, 1, 220], "grid": true },
+
+    "Something worth looking at through the glass.",
+    { "primitive": "box", "material": "red",   "position": [-22, 4, -14], "scale": [7, 8, 7] },
+    { "primitive": "box", "material": "green", "position": [0, 4, -14],   "scale": [7, 8, 7] },
+    { "primitive": "box", "material": "blue",  "position": [22, 4, -14],  "scale": [7, 8, 7] },
+    { "primitive": "cylinder", "material": "green", "position": [-11, 5, -26], "scale": [5, 10, 5] },
+    { "primitive": "cylinder", "material": "red",   "position": [11, 5, -26],  "scale": [5, 10, 5] },
+
+    "Upright panes: what you see THROUGH them goes from sharp to milky.",
+    { "primitive": "box", "material": "clear", "position": [-22, 8, 2], "scale": [16, 16, 1] },
+    { "primitive": "box", "material": "hazy",  "position": [0, 8, 2],   "scale": [16, 16, 1] },
+    { "primitive": "box", "material": "milky", "position": [22, 8, 2],  "scale": [16, 16, 1] },
+
+    "Flat panes overhead, so the same blur also shows in the shadows they cast.",
+    { "primitive": "box", "material": "clear", "position": [-22, 20, 20], "scale": [16, 1, 16] },
+    { "primitive": "box", "material": "milky", "position": [16, 20, 20],  "scale": [16, 1, 16] }
+  ]
+}
