@@ -1760,11 +1760,69 @@ struct DofTargets {
   - optionally, compare the integrated brightness of an isolated highlight on a dark background across those blade counts.
 - Re-run the step 5 byte-identity and validation checks.
 
+## As built
+
+The implementation follows this design, with the differences below. The shader listings above have been updated where the shader changed. The C++ listings for the twin check, the availability gate and `updateFocus` still show the plan, and the shipped versions are described below. The prose elsewhere also describes the plan as it was.
+
+**Differences from the design.**
+- **CoC statistics in place of `meanCoc`.** At MSAA, a silhouette pixel can hold samples on both sides of the focus plane. The mean signed CoC is then near zero, but the resolved colour is still part foreground. With the planned composite, that pixel took the sharp colour and rejected the far layer, so a one-pixel sharp outline showed through every blurred foreground edge. `IDofDepth::cocStats` returns the mean signed CoC and the mean |CoC|. Where they differ by at least 1 px, the pixel **straddles** focus, and the far layer is taken without CoC rejection: every far texel around it is a background estimate, and the near ones are inpainted. `tBlur` uses the mean |CoC|. Only 421 pixels changed in the test frame, and the outline disappeared.
+- **Scene pass dependencies.** "Depth source" planned to leave the scene pass's dependencies byte-for-byte unchanged. Synchronisation validation disagreed: the twin's final transition of depth to `DEPTH_STENCIL_READ_ONLY_OPTIMAL` must wait for the depth store. So the last subpass's `after` dependency gains `LATE_FRAGMENT_TESTS` and `DEPTH_STENCIL_ATTACHMENT_WRITE` on its source side, but only when `dofAvailable_`. Both twins carry the bits, because compatibility requires identical dependencies. A run that does not build depth of field creates exactly the pre-feature render passes.
+- **The twin check runs in every build**, not only in debug builds. A mismatch throws `std::logic_error` at startup.
+- **The technique check skips the base set.** The shipped `dofTechniquesPresent` asks for vertex and fragment stages. The base scene techniques include the depth prepass's vertex-only technique, which would fail that test. So only the techniques that depth of field adds, `sceneSetTechniques(true, msaa)` beyond `sceneSetTechniques(false, msaa)`, are checked.
+- **Non-finite colour depends on the sample count.** The prefilter's bit test works as designed, but under MSAA it sees the resolved colour.
+  - At 1x, a NaN or Inf scene colour is replaced by black before the blur. The near and far layers match a black-colour control exactly.
+  - At 4x, a NaN resolves to the same image as the black control.
+  - At 4x, an Inf resolves to a large *finite* value. It passes the bit test, is clamped to luma 64 like any other highlight, and blurs as one.
+  - Nothing produces non-finite colour today; this was measured with a scratch shader patch, since reverted.
+- **ASCII readouts.** The app loads no font, so ImGui uses its embedded default font, which has no en dash (U+2013) and no infinity sign (U+221E). The readouts avoid both, and write the degree sign out as "deg" to match. The shipped strings are:
+  - `Lens 1153 mm f/2.8 (55 deg view, fixed)`;
+  - `Sharp 51.3 m - 75.4 m, hyperfocal 315 m`, or `Sharp 5.70 m to infinity, ...`;
+  - `Background blur 4.9 px (cap 24 px)`.
+  - Its tooltip says a background below half a pixel stays sharp, and no longer implies that the passes are skipped: the skip test also takes the near plane, where almost any lens reaches the cap.
+- **F works whenever depth of field is built, and the request is always consumed.** In the listing above, `updateFocus` returned before consuming `focusCentreRequested_` when depth of field was unavailable or off. A press made then stayed pending and fired whenever depth of field was next turned on. The shipped version consumes the request first. While depth of field is built, it acts even with depth of field off. A hit sets the focus and switches to Manual, as a focus click does. Unlike a focus click, F also switches to Manual when the centre ray finds only sky, keeping the current distance, as the planned listing already did.
+
+  ```cpp
+  const bool oneShot = std::exchange(focusCentreRequested_, false);
+  if (!renderer_->usesDof()) return;
+  if (!oneShot && (!dof_.enabled || !dof_.autofocus)) return;
+  ```
+- **Rotation wraps.** With a polygonal aperture, the Rotation slider's value is reduced modulo the polygon's period (360/B degrees), so switching blade count never leaves it out of range.
+
+**Verification results** (Apple M5, MoltenVK):
+- `dof_lens_check` passes: the lens figures, the tap tables for circular and 3 to 9 blades at roundness 0 and 0.5, the near-weight identity, and the orientation.
+- **Byte identity** against pre-feature captures, 20 of 20 each:
+  - depth of field off;
+  - `--dof --max-blur 0`;
+  - `--dof --max-blur 0 --dof-force-passes`.
+
+  These checks were rerun after steps 5, 6 and 7.
+- **The textured scene's capture is slightly nondeterministic, independent of depth of field.** One capture in one run differed from the baseline by 15 pixels, by at most 3 levels. Five repeats each of the plain run and `--dof-force-passes` all matched the baseline.
+- **Validation:** `--dof --dof-cycle 7 --frames 200 --validation` on default and frosted, at `--msaa 4` and `--msaa 1`, reported no messages.
+- **Autofocus and F:**
+  - pinned-focus and autofocused captures are each reproducible;
+  - the autofocus trace matches the probe in "Controls";
+  - F's paths (DoF on, DoF off, DoF unavailable) behave as described above.
+- **Panel readouts** match the tables in "CoC model" at both framebuffer sizes.
+- **Bokeh:**
+  - five blades put a vertex at 12 o'clock, in view 3 and in the final image;
+  - positive rotation turns the shape counter-clockwise;
+  - roundness 1 reproduces the circular image exactly;
+  - near coverage (view 2) is solid inside foreground objects for 0, 5 and 6 blades.
+- **Energy of an isolated highlight** at low exposure, relative to the circular aperture: 3 blades 0.977, 5 blades 0.994, 6 blades 0.996, 9 blades 0.998.
+- **Cost:** `--stats` at the default 3200x1800 framebuffer.
+
+  | Setting | DoF passes | Frame total |
+  |---|---|---|
+  | Off | - | 8.3 ms |
+  | Miniature f/2.8, 24 px cap (25 taps) | 2.725 ms | 10.69 ms |
+  | 48 px cap (81 taps) | 3.328 ms | |
+  | 48 px cap at f/1.4 | 3.521 ms | |
+
 ## Open questions
 
-- **Which aperture should Miniature open at?** f/2.8 gives 4.9 px of background blur. f/1.4 doubles it to 9.8 px, which reads more obviously as a "miniature" but leaves a sharp band only 12 m deep. The default stays f/2.8 until someone looks at both.
-- **Should DoF start enabled in interactive runs?** It is built there anyway, so enabling it costs nothing technically. It starts off because the demo's subject is its shadows, and blurring them on launch hides what the demo is for.
-- **Should a focus click also turn DoF on?** Today, when DoF is off, it quietly sets the distance without enabling anything. That is consistent, but arguably surprising.
+- **Which aperture should Miniature open at?** f/2.8 gives 4.9 px of background blur. f/1.4 doubles it to 9.8 px, which reads more obviously as a "miniature" but leaves a sharp band only 12 m deep. *Shipped:* f/2.8.
+- **Should DoF start enabled in interactive runs?** It is built there anyway, so enabling it costs nothing technically. It starts off because the demo's subject is its shadows, and blurring them on launch hides what the demo is for. *Shipped:* off; `--dof` turns it on.
+- **Should a focus click also turn DoF on?** When DoF is off, a focus click, or F, that hits something quietly sets the distance and switches to Manual without enabling anything. That is consistent, but arguably surprising. *Shipped:* it does not turn DoF on.
 - **Glass.** Glass has no depth, so a frosted pane in front of a sharp subject stays sharp. Writing depth for glass would break the refraction pass's assumptions. The HDR-alpha route could carry a glass CoC but touches the DoF-off path. Neither is attempted here.
 - **Should the radius cap scale with resolution?** It is in framebuffer pixels, so the same setting looks half as strong on a 2× display as on a 1× one. A cap expressed as a fraction of the image height would travel better, but 48 px is also the cost bound the tile size is built around.
 - **What if a device reports only 16 sampled images per stage?** The gate refuses DoF there. The cheapest way back under the limit would be to drop `tileRows` from the layout, by packing both tile passes into one image's two channels. Not needed on this device.

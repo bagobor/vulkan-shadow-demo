@@ -604,9 +604,11 @@ void App::drawDofUi() {
     ImGui::Text("Background blur %.1f px (cap %.0f px)",
                 static_cast<double>(std::abs(signedCocPx(lens, lens.zFar))),
                 static_cast<double>(lens.maxRadiusPx));
+    // Not a promise that the passes are skipped: that test also takes the near
+    // plane, which at 0.1 m reaches the cap for almost any lens.
     ImGui::SetItemTooltip("Blur radius of the most distant background, in framebuffer\n"
-                          "pixels. Below half a pixel nothing is blurred and the passes\n"
-                          "are skipped.");
+                          "pixels. Below half a pixel the background stays sharp, but\n"
+                          "anything close to the camera can still blur.");
 
     ImGui::SliderFloat("Max blur", &dof_.maxBlurPx, 1.0f, kDofMaxRadiusPx, "%.0f px",
                        ImGuiSliderFlags_AlwaysClamp);

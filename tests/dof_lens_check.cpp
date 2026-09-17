@@ -1,6 +1,7 @@
 // CPU checks for src/dof_lens.hpp: the lens model against the camera the
-// renderer actually uses, and the tap tables' normalisation. Returns non-zero
-// on the first failure it reports; run through ctest or directly.
+// renderer actually uses, and the tap tables' normalisation. Runs every check,
+// prints a FAIL line for each one that fails, and returns non-zero if any did;
+// run through ctest or directly.
 #include "camera.hpp"
 #include "dof_lens.hpp"
 

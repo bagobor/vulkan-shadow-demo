@@ -199,7 +199,8 @@ moves the focus.
 --dof-standby        build depth of field, start with it off (a run with the
                      panel does this anyway; --screenshot and --stats do not)
 --dof-force-passes   run the blur passes even when nothing would blur
---dof-cycle N        toggle depth of field every N frames (validation coverage)
+--dof-cycle N        toggle depth of field every N frames (validation coverage;
+                     without the panel, also give --dof or --dof-standby)
 --focus-distance M   manual focus at M metres (default: autofocus)
 --aperture N         f-number, 0.95 to 22     (default 2.8)
 --sensor-height MM   sensor format, 1 to 2000 (default 1200, a "miniature")
@@ -317,10 +318,11 @@ scene reloads plus a deliberate failure run clean under validation that way.
 scene's own vertex and index buffers — geometry is never freed after upload, so
 the copy in RAM is the one the GPU draws — and the nearest triangle names the
 authored object it belongs to. There is no ID buffer and no depth readback: the
-scene target is 4x MSAA with no integer resolve, and the depth target is created
-`DEPTH_STENCIL_ATTACHMENT`-only with `storeOp = DONT_CARE`, so neither is
-readable without building something new. And neither would answer the actual
-question, because `buildScene` groups instances by mesh and texture set and
+scene target is 4x MSAA with no integer resolve, and the depth target has no
+transfer-source usage, so neither can be read back on the CPU without building
+something new. (Depth of field makes depth sampleable on the GPU, and a
+blurring frame stores it, but that is still only per-sample depth.) And
+neither would answer the actual question, because `buildScene` groups instances by mesh and texture set and
 throws authorship away — so authorship is now *recorded on the way past*
 instead, in four tables the draw path never reads.
 
@@ -845,10 +847,12 @@ for focus distance `s`, f-number `N`, framebuffer height `H` and sensor height
 only scale control, because at a fixed field of view "how big is this scene"
 and "how big is the sensor" are the same question. A full-frame camera blurs
 this scene's background by 0.1 px at f/2.8 from 60 m. So the default format is
-**Miniature** (a 1.2 m "sensor"), which gives 4.9 px and the tilt-shift look;
-real formats are one click away in the panel. The panel's "Sharp from X to Y,
-hyperfocal H" readout uses the usual sensor-diagonal / 1500 criterion, which
-explains at a glance why a small format looks sharp everywhere.
+**Miniature** (a 1.2 m "sensor"). It blurs the background by 5.5 px at the
+default 3200x1800 framebuffer (4.9 px at 2560x1600) and gives the tilt-shift
+look. Real formats are one click away in the panel. The panel's "Sharp X - Y,
+hyperfocal H" readout ("Sharp X to infinity" when nothing far is ever soft)
+uses the usual sensor-diagonal / 1500 criterion, which explains at a glance why
+a small format looks sharp everywhere.
 
 **The passes.** All of them are fullscreen triangles on the tonemap pass's
 vertex path:
@@ -860,9 +864,10 @@ vertex path:
    tiles, dilated by one tile, so a blurred foreground reaches past its own
    silhouette.
 3. **Gather** (two render targets). Up to 81 taps on up to four concentric
-   rings, sized to the tile's radius. It writes a premultiplied **near** layer
-   and a **far** layer. The far layer inpaints behind foreground texels rather
-   than smearing them.
+   rings. It writes two layers:
+   - a premultiplied **near** layer, gathered at the tile's radius;
+   - a **far** layer, gathered at the pixel's own CoC, which inpaints behind
+     foreground texels rather than smearing them.
 4. **Fill.** A 3x3 tent that closes the gaps between rings.
 5. **Composite**, folded into the tonemap pass as a second pipeline on the
    same render pass. It reads the per-sample depth again at full resolution.
@@ -872,8 +877,8 @@ vertex path:
 
 The scene's depth buffer is the depth source. The DoF pass needs to sample it,
 so a **twin** of the scene render pass stores depth and ends it in
-`DEPTH_STENCIL_READ_ONLY_OPTIMAL`. The twin is used only on frames that blur.
-The two passes must stay render-pass compatible, so their subpass dependencies
+`DEPTH_STENCIL_READ_ONLY_OPTIMAL`. The twin is used only on frames that run
+the DoF passes. The two passes must stay render-pass compatible, so their subpass dependencies
 are compared with `memcmp` at startup. The final layout transition needs a
 dependency on the depth write, and synchronisation validation caught that
 before anything else did. Both twins carry that dependency, which keeps them
@@ -898,19 +903,33 @@ weight, that the near gather's weights sum to one, and which way the shape
 points.
 
 **Off means off.** Whether depth of field *can* run is decided once, before any
-layout exists. A run that does not want it (`--no-dof`, or a `--screenshot` or
-`--stats` run without `--dof`) creates exactly the Vulkan objects it did before
-the feature existed. A frame whose lens cannot blur anything by half a pixel is
-recorded exactly as with DoF off: the plain pass, no DoF passes, the plain
-tonemap. That covers `--max-blur 0` and a full-frame camera. The capture matrix
-is byte-identical to the pre-feature renderer in all three of these cases:
+layout exists. It is withdrawn later only if the driver refuses one of its
+pipelines, and the layout then keeps its unused bindings. Some runs don't want
+depth of field:
+- a `--no-dof` run;
+- a run without the panel (`--screenshot`, `--stats` or `--no-ui`) that has
+  neither `--dof` nor `--dof-standby`.
+
+These create exactly the Vulkan objects the renderer created before the feature
+existed.
+
+A frame whose lens cannot blur anything between the clip planes by half a pixel
+is recorded exactly as with DoF off: the plain pass, no DoF passes, the plain
+tonemap. The test includes the 0.1 m near plane, where almost any lens reaches
+the cap. So in practice the skip comes from `--max-blur 0`, or from a lens as
+small as a 1 mm sensor at f/22. A full-frame camera still runs the passes, for
+its close-ups, although its background blurs by only 0.1 px.
+
+The capture matrix is byte-identical to the pre-feature renderer in all three
+of these cases:
 - DoF off;
 - `--dof --max-blur 0`;
 - `--dof --max-blur 0 --dof-force-passes`, which runs all five passes and still
   has to reproduce every in-focus pixel bit for bit.
 
 `--dof-cycle N` toggles it every N frames, so one validation run crosses every
-on/off boundary.
+on/off boundary. It toggles only what is built, so a run without the panel
+needs `--dof` or `--dof-standby` as well.
 
 **Focus.** Distances are planar (along the view axis), because that is what the
 depth buffer measures. Autofocus casts the existing CPU picker's ray through
@@ -919,9 +938,12 @@ write no depth, so focusing on them would blur the thing actually aimed at. The
 first hit snaps focus there. After that, focus follows in **diopters** with a
 0.12 s time constant, because equal steps of `1/s` are equal steps of blur, so a
 rack from 2 m to 60 m neither jumps nor crawls. Under `--frames` the cadence is
-the frame index and the step is fixed, so autofocused captures reproduce. A
-middle click or `Option`+click focuses on the point under the cursor, `F`
-focuses once on the centre, and both switch to Manual.
+the frame index and the step is fixed, so autofocused captures reproduce.
+
+A middle click or `Option`+click focuses on the point under the cursor and
+switches to Manual. A click on the sky changes nothing. `F` focuses once on the
+centre and always switches to Manual; on the sky, it keeps the current focus
+distance.
 
 **Cost**, `--stats` at the default 3200x1800 framebuffer on an Apple M5:
 
@@ -935,8 +957,9 @@ focuses once on the centre, and both switch to Manual.
 **Known limitations.**
 - Transparent surfaces take the blur of whatever is behind them.
 - The foreground bokeh is not inverted relative to the background's.
-- With MSAA, an infinite scene colour resolves to a huge finite one and is
-  capped like any other highlight.
+- Non-finite scene colour is blurred as black, except under MSAA, where the
+  resolve turns an infinite value into a huge finite one. That value is then
+  clamped and blurred like any other highlight.
 - On this GPU, the split of time between the scene pass and the DoF passes is
   approximate.
 
