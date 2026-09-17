@@ -7,6 +7,8 @@
 #include "swapchain.hpp"
 
 #include <memory>
+#include <string>
+#include <vector>
 
 struct GLFWwindow;
 
@@ -24,6 +26,31 @@ public:
 
 private:
     void        initWindow();
+    void        initUi();
+    void        drawUi();
+    // One line for the startup banner: what depth of field will do, or why not.
+    std::string dofBanner() const;
+    // The Selection window: one collapsible node per material of the picked
+    // object. A second window rather than a section of Scene controls, because
+    // the watch alone contributes twelve nodes.
+    void        drawSelectionUi();
+    // The widgets inside one material node. Copy-and-commit: Renderer::scene()
+    // is const, so each widget edits a local copy and a change is pushed back
+    // through Renderer::editMaterial().
+    void        drawMaterialControls(uint32_t materialIndex, const SceneMaterial& entry);
+    // Casts a ray through the cursor and updates the selection. Called from
+    // inside the ImGui frame, which is where the press edge, a WantCaptureMouse
+    // that is current for this frame, and a cursor and window measured in the
+    // same units are all available for free.
+    void        servicePick();
+    // The "Depth of field" section of Scene controls.
+    void        drawDofUi();
+    // Autofocus and the F key's one-shot centre focus. Runs outside the ImGui
+    // block, so a --screenshot run, which has no panel, still focuses.
+    void        updateFocus(float delta, int frameIndex);
+    // Resolves, parses and builds the scene BEFORE touching the live renderer,
+    // so a bad file leaves the current scene on screen instead of nothing.
+    void        loadScene(const std::string& nameOrPath);
     CameraInput pollInput();
     glm::vec3   lightPosition(uint32_t light) const;
     void        updateWindowTitle(float fps);
@@ -33,6 +60,48 @@ private:
 
     Config      config_;
     GLFWwindow* window_ = nullptr;
+
+    // Live controls, seeded from the config and owned by the UI thereafter.
+    glm::vec3 ambientColor_{0.42f, 0.52f, 0.72f};
+    float     ambientIntensity_ = 0.26f;
+    float     exposure_         = 1.0f;
+    // Depth of field. Lives here, not in the renderer, so it survives a scene
+    // reload; the renderer only decides per frame whether it can apply it.
+    DofSettings dof_;
+    // Where autofocus is heading, as a planar distance; dof_.focusDistance
+    // follows it in diopters. Unlocked until the first probe hits something,
+    // which then snaps rather than racking in from wherever focus was.
+    float       focusTarget_          = kDofDefaultFocusM;
+    bool        focusLocked_          = false;
+    bool        focusCentreRequested_ = false;  // set by F, consumed by updateFocus()
+    // The centre probe is a CPU ray cast over every triangle, so it runs every
+    // sixth frame rather than every frame; smoothing hides the cadence.
+    static constexpr int   kAutofocusInterval = 6;
+    static constexpr float kFocusTimeConstant = 0.12f;  // seconds
+
+    // glTF animation clock. Advances on the same fixed timestep as everything
+    // else under --frames, so a capture of an animated scene is reproducible.
+    float     animationTime_    = 0.0f;
+    float     animationSpeed_   = 1.0f;
+    bool      animationPaused_  = false;
+
+    // Scene picker state.
+    std::vector<std::string> sceneNames_;
+    int                      selectedScene_ = 0;
+    std::string              sceneLabel_;
+    std::string              sceneStatus_;
+    // Set by the Load button, acted on between frames: swapping the renderer
+    // also restarts ImGui's Vulkan backend, which must not happen in the middle
+    // of an ImGui frame the backend is already recording into.
+    std::string              pendingScene_;
+    bool                     uiVisible_ = true;
+
+    // Indices into the live SceneData, so loadScene() clears both before it
+    // retires the scene that gave them meaning. `selectedMaterial_` is not part
+    // of the selection: it names the node the ray hit, is consumed by the next
+    // Selection window, and goes back to -1 there.
+    int32_t                  selectedObject_   = -1;
+    int32_t                  selectedMaterial_ = -1;
 
     std::unique_ptr<Device>    device_;
     std::unique_ptr<Swapchain> swapchain_;

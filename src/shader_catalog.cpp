@@ -496,16 +496,18 @@ ShaderCatalog::ShaderCatalog(const Device& device, const std::string& spirvPath)
             reflected.type    = descriptorTypeFor(tables, variable->second.pointerType,
                                                   storage, spirvPath, entry.name,
                                                   reflected.count);
-            if (reflected.set != 0) {
+            if (reflected.set >= kDescriptorSetCount) {
                 throw std::runtime_error(spirvPath + ": entry point '" + entry.name +
                                          "' uses descriptor set " +
                                          std::to_string(reflected.set) +
-                                         ", but this renderer binds only set 0");
+                                         ", but this renderer binds only sets 0.." +
+                                         std::to_string(kDescriptorSetCount - 1));
             }
             info.bindings.push_back(reflected);
         }
         std::sort(info.bindings.begin(), info.bindings.end(),
                   [](const ReflectedBinding& a, const ReflectedBinding& b) {
+                      if (a.set != b.set) return a.set < b.set;
                       return a.binding < b.binding;
                   });
         entryPoints_[entry.name] = std::move(info);
@@ -643,19 +645,20 @@ std::vector<VkVertexInputAttributeDescription> ShaderCatalog::vertexAttributesFo
 }
 
 std::vector<VkDescriptorSetLayoutBinding> ShaderCatalog::descriptorBindingsFor(
-    const std::vector<std::string>& techniques) const {
+    const std::vector<std::string>& techniques, uint32_t set) const {
     std::map<uint32_t, VkDescriptorSetLayoutBinding> merged;
 
     for (const EntryPointInfo* info : infoFor(techniques)) {
         for (const ReflectedBinding& reflected : info->bindings) {
+            if (reflected.set != set) continue;
             auto [position, inserted] = merged.emplace(
                 reflected.binding,
                 VkDescriptorSetLayoutBinding{reflected.binding, reflected.type,
                                              reflected.count, 0, nullptr});
             if (!inserted && (position->second.descriptorType != reflected.type ||
                               position->second.descriptorCount != reflected.count)) {
-                throw std::runtime_error(path_ + ": binding " +
-                                         std::to_string(reflected.binding) +
+                throw std::runtime_error(path_ + ": set " + std::to_string(set) +
+                                         " binding " + std::to_string(reflected.binding) +
                                          " is declared as two different kinds of descriptor");
             }
             position->second.stageFlags |= static_cast<VkShaderStageFlags>(info->stage);

@@ -93,7 +93,122 @@ struct ShadowPushConstants
 // it, and only ever one texel per pixel.
 [[vk::binding(5, 0)]] Sampler2D                      hdrScene;      // tonemap
 
+// ------------------------------------------------ depth of field resources
+
+// Must match DofUniforms in src/renderer.hpp (std140, 2704 bytes) and the
+// constants in src/dof_lens.hpp. A block of its own rather than more fields in
+// SceneUniforms, which every scene shader reads.
+struct DofUniforms
+{
+    float4 lens;       // x = K (px), y = focus distance (m), z = radius cap (full px), w = debug view
+    float4 depth;      // x = proj[3][2], y = proj[2][2], z = MSAA sample count, w = tile size (half px)
+    float4 halfRes;    // xy = half extent, zw = 1 / half extent
+    float4 fullRes;    // xy = full extent, zw = 1 / full extent
+    float4 tiles;      // xy = tile extent
+    float4 taps[164];  // xy = offset in radii (uv orientation), z = ring radius, w = area weight
+};
+
+// Only the depth-of-field techniques reach these, so no other pipeline layout
+// sees them, and the renderer lists those techniques only when it built them.
+[[vk::binding(6, 0)]]  ConstantBuffer<DofUniforms> dofUbo;         // dof*, tonemapDof*
+// The scene's own depth, kept by the depth-of-field twin of the scene pass and
+// read in DEPTH_STENCIL_READ_ONLY_OPTIMAL. Only the variant matching the MSAA
+// mode is in the layout.
+[[vk::binding(7, 0)]]  Texture2DMS<float>          sceneDepthMs;   // dofPrefilterMs, tonemapDofMs
+[[vk::binding(8, 0)]]  Texture2D<float>            sceneDepth;     // dofPrefilterSingle, tonemapDofSingle
+[[vk::binding(9, 0)]]  Texture2D<float4>           dofPrefilter;   // rgb, a = front-most CoC (half px)
+[[vk::binding(10, 0)]] Texture2D<float>            dofTileRows;    // horizontal max of the near radius
+[[vk::binding(11, 0)]] Texture2D<float>            dofTileMax;     // near radius, dilated, per tile
+[[vk::binding(12, 0)]] Texture2D<float4>           dofNearGather;  // premultiplied
+[[vk::binding(13, 0)]] Texture2D<float4>           dofFarGather;   // a = signed CoC (half px)
+[[vk::binding(14, 0)]] Texture2D<float4>           dofNearLayer;
+[[vk::binding(15, 0)]] Texture2D<float4>           dofFarLayer;
+// The one new sampler: bilinear, clamped. Every point read is a Load instead,
+// which needs no sampler, and that keeps the fragment stage's sampler count low.
+[[vk::binding(16, 0)]] SamplerState                dofLinear;      // dofGather, dofFill
+
 [[vk::push_constant]] ConstantBuffer<ShadowPushConstants> pc;      // shadow
+
+// ----------------------------------------------------------- material textures
+
+// Set 1 is per material rather than per frame, and it is bound again for every
+// draw. That split is forced: without VK_EXT_descriptor_indexing a descriptor
+// index has to be dynamically uniform, so an instanced draw cannot let each
+// instance pick its own maps out of an array. One set per material, one draw
+// per material, and the batching in scene.cpp is keyed to match.
+
+// Slot order, shared with MaterialTextures::Slot in src/scene.hpp and with the
+// binding numbers below - all three are the same list, and it is written out
+// once per language because neither can include the other.
+static const uint kSlotBaseColor         = 0;
+static const uint kSlotMetallicRoughness = 1;
+static const uint kSlotNormal            = 2;
+static const uint kSlotOcclusion         = 3;
+static const uint kSlotEmissive          = 4;
+static const uint kSlotCount             = 5;
+
+// Must match MaterialUniforms in src/renderer.hpp.
+struct MaterialUniforms
+{
+    // KHR_texture_transform, per slot: xy = scale, zw = offset.
+    float4 uvTransform[kSlotCount];
+    // x = which TEXCOORD set this slot reads, y = 1 when it has a map at all.
+    // Both are constant across a draw, so the branches they drive are uniform
+    // control flow - which matters, because one of them contains ddx/ddy.
+    float4 uvControl[kSlotCount];
+    float4 emissive;  // rgb = emissive factor; the map, if any, multiplies it
+    float4 scales;    // x = normal scale, y = occlusion strength
+};
+
+[[vk::binding(0, 1)]] ConstantBuffer<MaterialUniforms> material;
+[[vk::binding(1, 1)]] Sampler2D baseColorMap;
+[[vk::binding(2, 1)]] Sampler2D metallicRoughnessMap;
+[[vk::binding(3, 1)]] Sampler2D normalMap;
+[[vk::binding(4, 1)]] Sampler2D occlusionMap;
+[[vk::binding(5, 1)]] Sampler2D emissiveMap;
+
+// A slot's texture coordinate: its own choice of set, through its own
+// transform. An absent slot still resolves to something samplable - the
+// renderer fills it with a 1x1 default - so this needs no guard of its own.
+float2 materialUv(uint slot, float4 uv)
+{
+    float2 source = material.uvControl[slot].x > 0.5 ? uv.zw : uv.xy;
+    return source * material.uvTransform[slot].xy + material.uvTransform[slot].zw;
+}
+
+bool hasMap(uint slot)
+{
+    return material.uvControl[slot].y > 0.5;
+}
+
+// Normal mapping without vertex tangents. glTF only guarantees TANGENT when it
+// feels like it - the helmet's one normal-mapped mesh supplies none, the
+// watch's band does - and this vertex format carries none either way, so the
+// tangent frame is recovered from how the surface position and the texture
+// coordinate change across the triangle. That is the same information a baked
+// tangent encodes, and it costs an attribute and a varying less to carry.
+//
+// Degenerate cases are real: a primitive whose UVs are all zero gives a frame
+// with no length at all, and normalizing that would turn the surface black.
+float3 applyNormalMap(float3 N, float3 worldPosition, float2 uv, float3 tangentNormal)
+{
+    float3 dp1  = ddx(worldPosition);
+    float3 dp2  = ddy(worldPosition);
+    float2 duv1 = ddx(uv);
+    float2 duv2 = ddy(uv);
+
+    float3 dp2perp = cross(dp2, N);
+    float3 dp1perp = cross(N, dp1);
+    float3 T       = dp2perp * duv1.x + dp1perp * duv2.x;
+    float3 B       = dp2perp * duv1.y + dp1perp * duv2.y;
+
+    float longest = max(dot(T, T), dot(B, B));
+    if (longest < 1e-12) return N;
+
+    float invMax = rsqrt(longest);
+    return normalize(tangentNormal.x * T * invMax + tangentNormal.y * B * invMax +
+                     tangentNormal.z * N);
+}
 
 static const float kPi = 3.14159265359;
 
@@ -363,6 +478,7 @@ struct SceneVertexInput
     [[vk::location(2)]] InstanceTransform instance;
     [[vk::location(6)]] float4 color;    // rgb = albedo, a = alpha
     [[vk::location(7)]] float4 surface;  // x metallic, y roughness, z emissive, w grid
+    [[vk::location(9)]] float4 uv;       // xy = TEXCOORD_0, zw = TEXCOORD_1
 };
 
 struct SceneVaryings
@@ -372,6 +488,7 @@ struct SceneVaryings
     [[vk::location(1)]] float3 normal;
     [[vk::location(2)]] float4 color;
     [[vk::location(3)]] float4 surface;
+    [[vk::location(4)]] float4 uv;
 };
 
 // Shared with the "depth" technique. A depth prepass is only sound if it writes
@@ -390,6 +507,7 @@ SceneVaryings sceneVertexMain(SceneVertexInput input)
     output.normal        = input.instance.transformNormal(input.normal);
     output.color         = input.color;
     output.surface       = input.surface;
+    output.uv            = input.uv;
     output.clipPosition  = mul(ubo.proj, mul(ubo.view, float4(world, 1.0)));
     return output;
 }
@@ -565,21 +683,78 @@ float4 shadeScene(SceneVaryings input)
         albedo *= groundGrid(input.worldPosition.xz);
     }
 
+    // The material's maps, over the constants the instance already carries.
+    // Each map MULTIPLIES its factor rather than replacing it, which is what
+    // glTF specifies and is also why an untextured material needs no special
+    // case here: its default set has every factor at 1 and every `hasMap`
+    // false, so this whole block is a handful of uniform branches not taken.
+    float  occlusion = 1.0;
+    float3 emissive  = material.emissive.rgb;
+
+    if (hasMap(kSlotBaseColor))
+    {
+        float4 sampled = baseColorMap.Sample(materialUv(kSlotBaseColor, input.uv));
+        albedo *= sampled.rgb;
+        // Only where the surface was already transparent. glTF's OPAQUE alpha
+        // mode ignores base colour alpha outright, and this renderer decides
+        // opaque-versus-blended when the scene is built - so folding a map's
+        // alpha in unconditionally would make an opaque draw see-through with
+        // no blending behind it to make sense of it. 0.999 is the same
+        // threshold Material::isTransparent() uses.
+        if (alpha < 0.999) alpha *= sampled.a;
+    }
+
+    if (hasMap(kSlotMetallicRoughness))
+    {
+        // glTF packs roughness in green and metalness in blue, deliberately
+        // leaving red free for the occlusion map to share the same image.
+        float3 sampled = metallicRoughnessMap.Sample(
+                             materialUv(kSlotMetallicRoughness, input.uv)).rgb;
+        roughness = clamp(roughness * sampled.g, 0.03, 1.0);
+        metallic  = saturate(metallic * sampled.b);
+    }
+
+    if (hasMap(kSlotNormal))
+    {
+        float3 tangentNormal =
+            normalMap.Sample(materialUv(kSlotNormal, input.uv)).rgb * 2.0 - 1.0;
+        tangentNormal.xy *= material.scales.x;
+        N = applyNormalMap(N, input.worldPosition,
+                           materialUv(kSlotNormal, input.uv), tangentNormal);
+    }
+
+    if (hasMap(kSlotOcclusion))
+    {
+        float sampled = occlusionMap.Sample(materialUv(kSlotOcclusion, input.uv)).r;
+        occlusion = lerp(1.0, sampled, material.scales.y);
+    }
+
+    if (hasMap(kSlotEmissive))
+    {
+        emissive *= emissiveMap.Sample(materialUv(kSlotEmissive, input.uv)).rgb;
+    }
+
     // Metals have no diffuse response and tint their reflections; dielectrics
     // reflect a flat 4% and keep their albedo for diffuse.
     float3 diffuseColor = albedo * (1.0 - metallic);
     float3 f0           = lerp(float3(0.04, 0.04, 0.04), albedo, metallic);
 
+    // After the normal map, not before: N is what the surface faces now.
     float ndotv = max(dot(N, V), 1e-4);
 
     // A transparent receiver has to discount its own contribution to the
     // transmittance channels; an opaque one divides by 1. This reads the raw
-    // instance colour, not `albedo`: the ground grid darkens the latter, and
-    // the caster pass has no grid to darken. It does not depend on the light,
-    // so it is computed once outside the loop.
+    // instance colour and the raw instance alpha - not `albedo`, which the
+    // ground grid darkens, and not the `alpha` above, which the base colour
+    // map's own alpha has already modulated. The caster pass wrote neither: it
+    // has no grid, and its layout has no set 1 to sample a map from. What a
+    // caster writes and what a receiver divides back out have to agree exactly
+    // or the surface shades itself, so this is the one place the map must not
+    // be allowed in. It does not depend on the light, so it is computed once
+    // outside the loop.
     // 0.999 mirrors Material::isTransparent() in C++ (transparency > 0.001).
-    float3 selfTransmittance = (alpha < 0.999)
-                                   ? surfaceTransmittance(input.color.rgb, alpha)
+    float3 selfTransmittance = (input.color.a < 0.999)
+                                   ? surfaceTransmittance(input.color.rgb, input.color.a)
                                    : float3(1.0);
 
     // Every light contributes its own BRDF evaluation and its own shadow
@@ -624,12 +799,17 @@ float4 shadeScene(SceneVaryings input)
     float3 ambientTerm    = environmentColor(N) * diffuseColor +
                             environmentColor(reflect(-V, N)) * ambientFresnel *
                                 (1.0 - roughness * 0.7);
+    // Baked occlusion darkens the indirect term only. It is a record of what
+    // the geometry hides from the surroundings, and the direct lights are
+    // already shadowed by the geometry itself - applying it to them as well
+    // would count the same occlusion twice.
+    ambientTerm *= occlusion;
 
     // Linear HDR, deliberately un-tonemapped and un-clamped. The curve is
     // applied once, later, to the whole composited image - so the transparent
     // blend below happens in linear light rather than against colour that has
     // already been squashed into [0,1].
-    float3 color = ambientTerm + direct;
+    float3 color = ambientTerm + direct + emissive;
 
     // Exponential distance fog fades the plane out instead of ending abruptly.
     // Also linear, and now genuinely so: it used to blend towards the sky colour
@@ -670,6 +850,7 @@ struct SceneRefractVertexInput
     [[vk::location(6)]] float4 color;
     [[vk::location(7)]] float4 surface;
     [[vk::location(8)]] float  blur;
+    [[vk::location(9)]] float4 uv;
 };
 
 // The scene varyings plus the frosting. Flat rather than nesting SceneVaryings,
@@ -682,7 +863,8 @@ struct SceneRefractVaryings
     [[vk::location(1)]] float3 normal;
     [[vk::location(2)]] float4 color;
     [[vk::location(3)]] float4 surface;
-    [[vk::location(4)]] nointerpolation float blur;
+    [[vk::location(4)]] float4 uv;
+    [[vk::location(5)]] nointerpolation float blur;
 };
 
 [shader("vertex")]
@@ -696,6 +878,7 @@ SceneRefractVaryings sceneRefractVertexMain(SceneRefractVertexInput input)
     output.normal        = input.instance.transformNormal(input.normal);
     output.color         = input.color;
     output.surface       = input.surface;
+    output.uv            = input.uv;
     output.blur          = input.blur;
     output.clipPosition  = mul(ubo.proj, mul(ubo.view, float4(world, 1.0)));
     return output;
@@ -711,6 +894,7 @@ float4 sceneRefractFragmentMain(SceneRefractVaryings input) : SV_Target
     shading.normal        = input.normal;
     shading.color         = input.color;
     shading.surface       = input.surface;
+    shading.uv            = input.uv;
 
     // Lit exactly as any other surface. Frosting changes what is behind the
     // glass, not the glass itself.
@@ -788,7 +972,7 @@ struct TonemapVertexInput
 };
 
 [shader("vertex")]
-[[technique("tonemap")]]
+[[technique("tonemap", "dofPrefilterMs", "dofPrefilterSingle", "dofTileRows", "dofTileMax", "dofGather", "dofFill", "tonemapDofMs", "tonemapDofSingle")]]
 TonemapVaryings tonemapVertexMain(TonemapVertexInput input)
 {
     TonemapVaryings output;
@@ -828,4 +1012,441 @@ float4 tonemapFragmentMain(TonemapVaryings input) : SV_Target
     // has to be given a value in nits before the curve can mean anything.
     float3 rec2020 = mul(kRec709ToRec2020, open);
     return float4(encodePq(rec2020 * (kReferenceWhiteNits / 10000.0)), 1.0);
+}
+
+// ---------------------------------------------------------- depth of field
+
+// A thin lens gives every pixel a signed circle of confusion (CoC) from the
+// scene's depth: a radius in pixels, negative in front of the focus plane. The
+// blur is a gather at half resolution, split into a near field that may spill
+// over sharp things behind it and a far field that must not bleed onto what is
+// in front of it:
+//
+//   prefilter  full -> half, colour weighted against sparkle, front-most CoC
+//   tile rows  \ the near radius, max-dilated over 24 px tiles so a disc can
+//   tile max   / reach pixels outside its own silhouette
+//   gather     ring-table taps into two layers (near premultiplied, far)
+//   fill       a small tent that hides the rings
+//   composite  full res, inside the tonemap pass
+//
+// Units: everything computed at full resolution is in full-res pixels, every
+// half-res texel stores half-res pixels. The prefilter's output is the one
+// place that halves a CoC, the composite's far test the one place that doubles it.
+//
+// `half`, `near` and `far` are reserved words in this syntax family, hence
+// halfRes, nearField and farField.
+
+static const int   kDofTileSize      = 24;   // half px; see kDofTileSize in dof_lens.hpp
+static const float kDofRingSpacing   = 6.0;  // half px between rings
+static const int   kDofTableStart[5] = { 0, 0, 9, 34, 83 };
+// Colour is clamped to this luma before blurring, and weighted down smoothly
+// above the knee, so one hot texel does not become a flickering disc.
+static const float kDofColourClamp   = 64.0;
+static const float kDofSparkleKnee   = 16.0;
+
+float dofViewDepth(float d) { return dofUbo.depth.x / (d + dofUbo.depth.y); }
+
+// Signed radius in FULL-res pixels; negative in front of the focus plane.
+float dofSignedCoc(float d)
+{
+    float z = dofViewDepth(d);
+    return clamp(dofUbo.lens.x * (z - dofUbo.lens.y) / z, -dofUbo.lens.z, dofUbo.lens.z);
+}
+
+// A one-pixel soft edge: 1 well inside a disc of radius `reach`, 0 beyond it.
+float dofSpread(float dist, float reach) { return saturate(reach - dist + 1.0); }
+int   dofRingCount(float radius) { return clamp(int(ceil(radius / kDofRingSpacing)), 1, 4); }
+int   dofTapCount(int rings)     { return 1 + 4 * rings * (rings + 1); }
+float dofLuma(float3 c)          { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+
+// How many taps of an n-ring table a sample's disc of radius `coc` covers, with
+// dofSpread's soft edge. Ring k sits at k*R/(n+0.5) and its weights sum to 8k,
+// so this is exact for any blade count. Dividing a sample's weight by it is
+// what makes a uniform near region sum to exactly 1 even when its CoC is
+// smaller than the tile's radius. Mirrors tapsWithin() in dof_lens.hpp.
+float dofTapsWithin(float R, int rings, float coc)
+{
+    float n = 1.0;  // the centre tap: spread(0, coc) = 1 for coc >= 0
+    for (int k = 1; k <= rings; ++k)
+        n += float(8 * k) * dofSpread(float(k) * R / (float(rings) + 0.5), coc);
+    return n;
+}
+
+// Exponent bits all ones = Inf or NaN. Integer arithmetic on purpose: MoltenVK
+// compiles this module with Metal fast math (no float-controls modes are
+// declared), which may fold isnan/isinf to false; it cannot fold a bit test.
+bool dofFinite(float x) { return (bit_cast<uint>(x) & 0x7F800000u) != 0x7F800000u; }
+
+// NEAREST through the existing combined sampler, at an exact texel centre.
+float3 dofSharpTexel(int2 p)
+{
+    return hdrScene.SampleLevel((float2(p) + 0.5) * dofUbo.fullRes.zw, 0.0).rgb;
+}
+
+// The two ways the scene depth can be bound. Each entry point below is a
+// concrete wrapper around a generic body, so each variant reaches exactly one
+// of the two depth bindings.
+interface IDofDepth
+{
+    static float nearestDepth(int2 pixel);  // min over samples: thin foreground edges stay near
+    // x = mean signed CoC over samples, like the resolved colour; y = mean |CoC|.
+    // They differ only where one pixel holds samples on both sides of focus.
+    static float2 cocStats(int2 pixel);
+}
+
+struct DofDepthMs : IDofDepth
+{
+    static float nearestDepth(int2 pixel)
+    {
+        int   n = int(dofUbo.depth.z);
+        float d = 1.0;
+        for (int i = 0; i < n; ++i) d = min(d, sceneDepthMs.Load(pixel, i));
+        return d;
+    }
+    static float2 cocStats(int2 pixel)
+    {
+        int    n   = int(dofUbo.depth.z);
+        float2 sum = float2(0.0);
+        for (int i = 0; i < n; ++i)
+        {
+            float c = dofSignedCoc(sceneDepthMs.Load(pixel, i));
+            sum += float2(c, abs(c));
+        }
+        return sum / float(n);
+    }
+}
+
+struct DofDepthSingle : IDofDepth
+{
+    static float nearestDepth(int2 pixel) { return sceneDepth.Load(int3(pixel, 0)); }
+    static float2 cocStats(int2 pixel)
+    {
+        float c = dofSignedCoc(sceneDepth.Load(int3(pixel, 0)));
+        return float2(c, abs(c));
+    }
+}
+
+// ---- prefilter: full -> half, a = front-most CoC in HALF px
+float4 dofPrefilterBody<D : IDofDepth>(float2 fragCoord)
+{
+    int2   h        = int2(fragCoord);
+    int2   lastFull = int2(dofUbo.fullRes.xy) - 1;
+    float3 colour[4];
+    float  coc[4];
+    float  front = dofUbo.lens.z;
+    for (int i = 0; i < 4; ++i)
+    {
+        int2   q = min(h * 2 + int2(i & 1, i >> 1), lastFull);
+        float3 c = dofSharpTexel(q);
+        if (!(dofFinite(c.r) && dofFinite(c.g) && dofFinite(c.b))) c = float3(0.0);
+        c = max(c, float3(0.0));
+        float l = dofLuma(c);
+        if (l > kDofColourClamp) c *= kDofColourClamp / l;
+        colour[i] = c;
+        coc[i]    = dofSignedCoc(D.nearestDepth(q));
+        front     = min(front, coc[i]);
+    }
+    // Karis-style weights, softened, against sparkle; and a CoC-similarity term
+    // that keeps background colour out of a texel whose CoC is the foreground's.
+    // The front texel has similarity 1, so the sum is never zero.
+    float3 sum  = float3(0.0);
+    float  wsum = 0.0;
+    for (int i = 0; i < 4; ++i)
+    {
+        float karis   = 1.0 / (1.0 + dofLuma(colour[i]) / kDofSparkleKnee);
+        float similar = saturate(1.0 - abs(coc[i] - front) / max(1.0, 0.5 * abs(front)));
+        sum  += colour[i] * (karis * similar);
+        wsum += karis * similar;
+    }
+    return float4(sum / max(wsum, 1e-6), front * 0.5);  // the single full -> half conversion
+}
+
+[shader("fragment")]
+[[technique("dofPrefilterMs")]]
+float4 dofPrefilterMsMain(TonemapVaryings input) : SV_Target
+{
+    return dofPrefilterBody<DofDepthMs>(input.clipPosition.xy);
+}
+
+[shader("fragment")]
+[[technique("dofPrefilterSingle")]]
+float4 dofPrefilterSingleMain(TonemapVaryings input) : SV_Target
+{
+    return dofPrefilterBody<DofDepthSingle>(input.clipPosition.xy);
+}
+
+// ---- tiles: the near radius (-CoC, clamped at 0), max over a 3x3 block of
+// tiles around each tile, separably. First x = tile column, y = half-res row;
+// then x = tile column, y = tile row.
+[shader("fragment")]
+[[technique("dofTileRows")]]
+float dofTileRowsMain(TonemapVaryings input) : SV_Target
+{
+    int2  t  = int2(input.clipPosition.xy);
+    int   x0 = max((t.x - 1) * kDofTileSize, 0);
+    int   x1 = min((t.x + 2) * kDofTileSize, int(dofUbo.halfRes.x)) - 1;
+    float r  = 0.0;
+    for (int x = x0; x <= x1; ++x) r = max(r, -dofPrefilter.Load(int3(x, t.y, 0)).a);
+    return r;
+}
+
+[shader("fragment")]
+[[technique("dofTileMax")]]
+float dofTileMaxMain(TonemapVaryings input) : SV_Target
+{
+    int2  t  = int2(input.clipPosition.xy);
+    int   y0 = max((t.y - 1) * kDofTileSize, 0);
+    int   y1 = min((t.y + 2) * kDofTileSize, int(dofUbo.halfRes.y)) - 1;
+    float r  = 0.0;
+    for (int y = y0; y <= y1; ++y) r = max(r, dofTileRows.Load(int3(t.x, y, 0)));
+    return r;
+}
+
+// ---- gather: half -> near (premultiplied) + far (a = centre CoC)
+struct DofLayers
+{
+    float4 nearField : SV_Target0;
+    float4 farField  : SV_Target1;
+};
+
+// The [require] sits BEFORE [[technique]]: ExtractTechniques takes the first
+// call-shaped token after the annotation as the entry point's name.
+[shader("fragment")]
+[require(spvImageGatherExtended)]
+[[technique("dofGather")]]
+DofLayers dofGatherMain(TonemapVaryings input)
+{
+    int2   p    = int2(input.clipPosition.xy);
+    float2 uv   = input.clipPosition.xy * dofUbo.halfRes.zw;
+    float  tile = dofTileMax.Load(int3(p / kDofTileSize, 0));
+    float4 c0   = dofPrefilter.Load(int3(p, 0));
+
+    DofLayers o;
+    o.nearField = float4(0.0);  // literal zero: the composite's in-focus test relies on it
+    o.farField  = c0;
+    bool doNear = tile >= 0.25;
+    bool doFar  = abs(c0.a) >= 0.5;
+    if (!doNear && !doFar) return o;  // two fetches for most in-focus pixels
+
+    if (doNear)
+    {
+        // Gather with the tile's radius: any disc that can reach this pixel
+        // is no larger. Each sample counts where its own disc reaches.
+        float  R     = tile;
+        int    rings = dofRingCount(R);
+        int    first = kDofTableStart[rings];
+        int    count = dofTapCount(rings);
+        float3 sum   = float3(0.0);
+        float  wsum  = 0.0;
+        for (int i = 0; i < count; ++i)
+        {
+            float4 t  = dofUbo.taps[first + i];
+            float4 s  = dofPrefilter.SampleLevel(dofLinear, uv + t.xy * R * dofUbo.halfRes.zw, 0.0);
+            float  cs = -s.a;
+            // Share the sample's energy among the taps its disc actually covers.
+            // tapsWithin >= 1 wherever the in-focus factor is non-zero.
+            float  w  = dofSpread(t.z * R, cs) * saturate((cs - 0.25) * 2.0) * t.w
+                      / dofTapsWithin(R, rings, max(cs, 0.0));
+            sum  += s.rgb * w;
+            wsum += w;
+        }
+        float a = saturate(wsum);
+        o.nearField = wsum > 0.0 ? float4(sum / wsum * a, a) : float4(0.0);
+    }
+
+    if (doFar)
+    {
+        float  R       = min(abs(c0.a), 0.5 * dofUbo.lens.z);
+        bool   inpaint = c0.a < 0.0;  // a near pixel: fill in what is behind it
+        int    rings   = dofRingCount(R);
+        int    first   = kDofTableStart[rings];
+        int    count   = dofTapCount(rings);
+        float3 sum     = float3(0.0);
+        float  wsum    = 0.0;
+        for (int i = 0; i < count; ++i)
+        {
+            float4 t    = dofUbo.taps[first + i];
+            float2 tuv  = uv + t.xy * R * dofUbo.halfRes.zw;
+            float3 rgb  = c0.rgb;
+            float  cmin = c0.a;  // the centre tap is an exact texel: nothing blended
+            if (i > 0)
+            {
+                rgb = dofPrefilter.SampleLevel(dofLinear, tuv, 0.0).rgb;
+                // The four texels that colour came from, unblended. A blended CoC
+                // lies at a silhouette: 40% foreground at -3.3 over sky at +2.4
+                // reads +0.1, passes a sign test and takes the largest weight.
+                float4 texels = dofPrefilter.GatherAlpha(dofLinear, tuv);
+                cmin = min(min(texels.x, texels.y), min(texels.z, texels.w));
+            }
+            if (cmin < 0.0) continue;  // any foreground in it: the near layer's job
+            // Inpainting averages the background plainly. Otherwise the tap's
+            // least-blurred texel decides both how far it reaches and its weight,
+            // so a sharp texel spreads no further than dofSpread's soft edge.
+            float w = inpaint ? t.w
+                              : dofSpread(t.z * R, min(cmin, R)) * t.w / max(cmin * cmin, 0.25);
+            sum  += rgb * w;
+            wsum += w;
+        }
+        o.farField = wsum > 1e-6 ? float4(sum / wsum, c0.a) : c0;
+    }
+    return o;
+}
+
+// ---- fill: 3x3 tent at half the ring pitch; near plain, far bilateral
+[shader("fragment")]
+[[technique("dofFill")]]
+DofLayers dofFillMain(TonemapVaryings input)
+{
+    int2   p    = int2(input.clipPosition.xy);
+    float2 uv   = input.clipPosition.xy * dofUbo.halfRes.zw;
+    float  tile = dofTileMax.Load(int3(p / kDofTileSize, 0));
+
+    DofLayers o;
+    o.nearField = dofNearGather.Load(int3(p, 0));
+    o.farField  = dofFarGather.Load(int3(p, 0));
+
+    if (tile >= 0.25)
+    {
+        float  step = 0.5 * tile / float(dofRingCount(tile));
+        float4 sum  = float4(0.0);
+        for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x)
+        {
+            float tent = float((2 - abs(x)) * (2 - abs(y))) / 16.0;
+            sum += tent * dofNearGather.SampleLevel(
+                              dofLinear, uv + float2(x, y) * step * dofUbo.halfRes.zw, 0.0);
+        }
+        o.nearField = sum;
+    }
+
+    float c = o.farField.a;
+    float R = abs(c);
+    if (R >= 0.5)
+    {
+        float  step = 0.5 * R / float(dofRingCount(R));
+        float3 sum  = float3(0.0);
+        float  wsum = 0.0;
+        for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x)
+        {
+            float4 s = dofFarGather.SampleLevel(
+                           dofLinear, uv + float2(x, y) * step * dofUbo.halfRes.zw, 0.0);
+            float w = float((2 - abs(x)) * (2 - abs(y))) / 16.0
+                    * saturate(1.0 - abs(s.a - c) / max(1.0, 0.5 * R));
+            sum  += s.rgb * w;
+            wsum += w;
+        }
+        o.farField = float4(sum / max(wsum, 1e-6), c);
+    }
+    return o;
+}
+
+// ---- composite: full res, inside the tonemap pass
+
+// A COPY of tonemapFragmentMain's tail, kept in step by hand. tonemapFragmentMain
+// itself is not refactored to call this: that would change the SPIR-V of the one
+// entry point every depth-of-field-off frame goes through.
+float4 encodeForDisplay(float3 hdr)
+{
+    uint mode = (uint)(ubo.tonemap.y + 0.5);
+    if (mode == 0) return float4(hdr / (hdr + float3(1.0)), 1.0);
+    float3 open = min(hdr, float3(kHdrPeak));
+    if (mode == 1) return float4(open, 1.0);
+    float3 rec2020 = mul(kRec709ToRec2020, open);
+    return float4(encodePq(rec2020 * (kReferenceWhiteNits / 10000.0)), 1.0);
+}
+
+// Inverts the sRGB path's Reinhard curve, so a debug value v shows as v.
+float4 dofDebugColour(float3 v)
+{
+    v = saturate(v);
+    return encodeForDisplay(v / max(float3(1.0) - v, float3(0.05)));
+}
+
+float4 tonemapDofBody<D : IDofDepth>(TonemapVaryings input)
+{
+    // Exactly tonemapFragmentMain's fetch: same varyings, same sampler, same LOD.
+    float3 sharp = hdrScene.SampleLevel(input.uv, 0.0).rgb;
+    int2   p     = int2(input.clipPosition.xy);
+    float2 stats = D.cocStats(p);
+    float  c     = stats.x;
+    int    view  = int(dofUbo.lens.w + 0.5);
+    // A silhouette pixel whose samples sit on both sides of focus averages to
+    // a CoC near zero, but its resolved colour still holds the foreground,
+    // which the near layer already carries. Behind it only background belongs,
+    // and every far texel around it is a background estimate - the near ones
+    // inpainted - so none is rejected for its CoC.
+    bool   straddle = stats.y - abs(c) >= 1.0;
+
+    if (view == 1)
+        return dofDebugColour(float3(-c / 48.0, abs(c) < 0.5 ? 1.0 : 0.0, c / 48.0));
+    if (view == 5)
+    {
+        float3 tint = abs(c) < 0.5 ? float3(0.5, 1.0, 0.5)
+                    : (c < 0.0 ? float3(1.0, 0.5, 0.5) : float3(0.5, 0.5, 1.0));
+        return encodeForDisplay(sharp * ubo.tonemap.x * tint);
+    }
+
+    // Manual bilinear over the half-res layers, so the far layer can be
+    // weighted per texel against this pixel's CoC.
+    float2 hp   = input.clipPosition.xy * 0.5 - 0.5;  // (p + 0.5) * 0.5 - 0.5
+    int2   base = int2(floor(hp));
+    float2 fr   = hp - float2(base);
+    int2   last = int2(dofUbo.halfRes.xy) - 1;
+    float4 nearSum = float4(0.0);
+    float3 farSum  = float3(0.0);
+    float  farW    = 0.0;
+    for (int i = 0; i < 4; ++i)
+    {
+        int2  o  = int2(i & 1, i >> 1);
+        int2  q  = clamp(base + o, int2(0), last);
+        float bw = (o.x == 1 ? fr.x : 1.0 - fr.x) * (o.y == 1 ? fr.y : 1.0 - fr.y);
+        nearSum += bw * dofNearLayer.Load(int3(q, 0));
+        float4 s = dofFarLayer.Load(int3(q, 0));
+        // A background texel never lands on a foreground pixel. The one x2.
+        float  w = straddle ? bw
+                            : bw * saturate(1.0 - abs(2.0 * s.a - c) / max(2.0, 0.5 * abs(c)));
+        farSum += w * s.rgb;
+        farW   += w;
+    }
+    float  nearA = nearSum.a;
+    float3 far   = farW > 1e-4 ? farSum / farW : sharp;
+
+    // Magenta shows through wherever coverage is short of 1: a see-through
+    // foreground or a tile seam is visible at a glance.
+    if (view == 2)
+        return encodeForDisplay(nearSum.rgb * ubo.tonemap.x + (1.0 - nearA) * float3(1.0, 0.0, 1.0));
+    if (view == 3) return encodeForDisplay(far * ubo.tonemap.x);
+    if (view == 4)
+    {
+        int2  hpix = p / 2;
+        float r    = dofTileMax.Load(int3(hpix / kDofTileSize, 0)) / 24.0;
+        float grid = any((hpix % kDofTileSize) == int2(0)) ? 0.25 : 0.0;
+        return dofDebugColour(float3(r, grid, grid));
+    }
+
+    // In focus and uncovered: the plain tonemap's arithmetic, bit for bit.
+    // Both tests are exact where nothing blurs, because every layer texel
+    // nothing reached is a literal zero.
+    if (abs(c) < 0.5 && nearA <= 0.0)
+        return encodeForDisplay(sharp * ubo.tonemap.x);
+
+    float  tBlur  = smoothstep(0.5, 1.5, stats.y);
+    float3 behind = lerp(sharp, far, tBlur);
+    float3 hdr    = (behind * (1.0 - nearA) + nearSum.rgb) * ubo.tonemap.x;
+    return encodeForDisplay(hdr);
+}
+
+[shader("fragment")]
+[[technique("tonemapDofMs")]]
+float4 tonemapDofMsMain(TonemapVaryings input) : SV_Target
+{
+    return tonemapDofBody<DofDepthMs>(input);
+}
+
+[shader("fragment")]
+[[technique("tonemapDofSingle")]]
+float4 tonemapDofSingleMain(TonemapVaryings input) : SV_Target
+{
+    return tonemapDofBody<DofDepthSingle>(input);
 }

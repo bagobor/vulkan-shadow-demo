@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <random>
@@ -95,9 +96,13 @@ Primitive readPrimitive(const json& parent, const std::string& where) {
     return primitive;
 }
 
-// Looks up a named material, or reads an inline material object.
+// Looks up a named material, or reads an inline material object. `name` comes
+// back as the library key it resolved, empty for an inline object or for the
+// default - carried only so the picker's panel can label it, since the value
+// itself says nothing about what a scene file chose to call it.
 Material resolveMaterial(const json& parent, const std::map<std::string, Material>& library,
-                         const std::string& where) {
+                         const std::string& where, std::string& materialName) {
+    materialName.clear();
     const auto found = parent.find("material");
     if (found == parent.end()) return Material{};
     if (found->is_object()) return readMaterial(*found, where + ".material");
@@ -112,6 +117,7 @@ Material resolveMaterial(const json& parent, const std::map<std::string, Materia
         message << ")";
         fail(where + ".material", message.str());
     }
+    materialName = name;
     return entry->second;
 }
 
@@ -141,16 +147,42 @@ glm::vec3 hsvToRgb(float h, float s, float v) {
     }
 }
 
+// A model path is written relative to the scene file that names it, which is
+// what anyone editing the pair would expect; absolute paths and paths relative
+// to the working directory still work.
+std::string resolveModelPath(const std::string& given, const std::string& sceneFilePath,
+                             const std::string& where) {
+    std::error_code error;
+    const std::filesystem::path beside =
+        std::filesystem::path(sceneFilePath).parent_path() / given;
+    if (std::filesystem::is_regular_file(beside, error)) return beside.string();
+    if (std::filesystem::is_regular_file(given, error)) return given;
+    fail(where + ".model", "no such file '" + given + "' (looked beside " + sceneFilePath +
+                               ", then relative to the working directory)");
+}
+
 void readObject(const json& value, const std::map<std::string, Material>& materials,
-                std::vector<SceneObject>& out, const std::string& where) {
+                const std::string& sceneFilePath, std::vector<SceneObject>& out,
+                const std::string& where) {
     if (!value.is_object()) fail(where, "expected an object");
 
-    checkKnownKeys(value, {"primitive", "material", "position", "rotation", "scale", "grid"},
+    checkKnownKeys(value,
+                   {"primitive", "model", "material", "position", "rotation", "scale", "grid"},
                    where);
 
     SceneObject object;
-    object.primitive = readPrimitive(value, where);
-    object.material  = resolveMaterial(value, materials, where);
+    const auto  modelNode = value.find("model");
+    if (modelNode != value.end()) {
+        if (value.contains("primitive")) {
+            fail(where, "give either 'primitive' or 'model', not both");
+        }
+        if (!modelNode->is_string()) fail(where + ".model", "expected a path to a glTF 2.0 file");
+        object.modelPath = resolveModelPath(modelNode->get<std::string>(), sceneFilePath, where);
+    } else {
+        object.primitive = readPrimitive(value, where);
+    }
+    object.materialGiven = value.contains("material");
+    object.material      = resolveMaterial(value, materials, where, object.materialName);
     object.grid      = optionalBool(value, "grid", false, where);
     object.model     = composeTransform(optionalVec3(value, "position", glm::vec3(0.0f), where),
                                         optionalVec3(value, "rotation", glm::vec3(0.0f), where),
@@ -191,9 +223,12 @@ void readScatter(const json& value, const std::map<std::string, Material>& mater
         scaleMax = readVec3(require(*scaleNode, "max", where + ".scale"), where + ".scale.max");
     }
 
-    // One or more material names to pick from at random.
-    std::vector<Material> palette;
-    const auto            paletteNode = value.find("materials");
+    // One or more material names to pick from at random. The names travel
+    // alongside so a scattered box can say it is made of concrete rather than
+    // being one of 170 objects the panel has nothing to call.
+    std::vector<Material>    palette;
+    std::vector<std::string> paletteNames;
+    const auto               paletteNode = value.find("materials");
     if (paletteNode != value.end()) {
         if (!paletteNode->is_array() || paletteNode->empty()) {
             fail(where + ".materials", "expected a non-empty array of material names");
@@ -201,10 +236,13 @@ void readScatter(const json& value, const std::map<std::string, Material>& mater
         for (const json& entry : *paletteNode) {
             json wrapper = json::object();
             wrapper["material"] = entry;
-            palette.push_back(resolveMaterial(wrapper, materials, where + ".materials"));
+            paletteNames.emplace_back();
+            palette.push_back(
+                resolveMaterial(wrapper, materials, where + ".materials", paletteNames.back()));
         }
     } else {
-        palette.push_back(resolveMaterial(value, materials, where));
+        paletteNames.emplace_back();
+        palette.push_back(resolveMaterial(value, materials, where, paletteNames.back()));
     }
 
     std::mt19937                          rng(seed);
@@ -228,8 +266,9 @@ void readScatter(const json& value, const std::map<std::string, Material>& mater
         const size_t materialIndex = paletteDist(rng);
 
         SceneObject object;
-        object.primitive = primitive;
-        object.material  = palette[materialIndex];
+        object.primitive    = primitive;
+        object.material     = palette[materialIndex];
+        object.materialName = paletteNames[materialIndex];
         if (randomHue) object.material.color = hsvToRgb(hue, saturation, value_);
         object.model = composeTransform({x, sitOnGround ? sy * 0.5f : 0.0f, z},
                                         {0.0f, randomYaw ? yaw : 0.0f, 0.0f}, {sx, sy, sz});
@@ -238,6 +277,34 @@ void readScatter(const json& value, const std::map<std::string, Material>& mater
 }
 
 }  // namespace
+
+std::vector<std::string> availableSceneNames() {
+    std::vector<std::string> directories;
+    if (const char* fromEnv = std::getenv("VSD_ASSET_DIR")) {
+        directories.emplace_back(std::string(fromEnv) + "/scenes");
+    }
+    directories.emplace_back("assets/scenes");
+#ifdef ASSET_SOURCE_DIR
+    directories.emplace_back(std::string(ASSET_SOURCE_DIR) + "/scenes");
+#endif
+
+    std::vector<std::string> names;
+    for (const std::string& directory : directories) {
+        std::error_code error;
+        if (!std::filesystem::is_directory(directory, error)) continue;
+        for (const auto& entry : std::filesystem::directory_iterator(directory, error)) {
+            if (!entry.is_regular_file(error)) continue;
+            if (entry.path().extension() != ".json") continue;
+            names.push_back(entry.path().stem().string());
+        }
+        // First directory that has any scenes wins, matching the search order
+        // resolveScenePath uses.
+        if (!names.empty()) break;
+    }
+    std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+    return names;
+}
 
 std::string resolveScenePath(const std::string& nameOrPath) {
     auto exists = [](const std::string& path) {
@@ -300,7 +367,7 @@ SceneDescription loadSceneFile(const std::string& path, uint32_t scatterCountOve
         if (!objectsNode->is_array()) fail("objects", "expected an array");
         for (size_t i = 0; i < objectsNode->size(); ++i) {
             if ((*objectsNode)[i].is_string()) continue;  // a comment
-            readObject((*objectsNode)[i], materials, description.objects,
+            readObject((*objectsNode)[i], materials, path, description.objects,
                        "objects[" + std::to_string(i) + "]");
         }
     }

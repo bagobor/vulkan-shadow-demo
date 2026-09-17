@@ -20,6 +20,17 @@ the right for comparison.
 
 ![transparent shadows](docs/transparency.png)
 
+Depth of field (`--dof --aperture 1.4 --blades 6 --focus-distance 45
+--max-blur 32`): the default Miniature format turns the scene into a tabletop
+model, with a sharp band between a blurred foreground and background.
+
+![depth of field](docs/depth-of-field.png)
+
+Bokeh from one light marker: circular, five blades, six blades, five blades
+rotated 20°, and five blades at roundness 0.5.
+
+![bokeh shapes](docs/bokeh.png)
+
 ## What it demonstrates
 
 - **Omnidirectional shadows from a point light.** Each frame the scene is
@@ -33,6 +44,21 @@ the right for comparison.
   `assets/scenes/*.json` file, each carrying a material of **colour, metallic,
   roughness and transparency**. Shading is Cook-Torrance GGX with a
   metallic-roughness workflow.
+- **glTF 2.0 PBR textures.** A model's materials bring their own base colour,
+  metallic-roughness, normal, occlusion and emissive maps, decoded with
+  stb_image, mipped on the GPU and sampled per material. Colour maps are
+  uploaded as sRGB formats and everything else as UNORM, both texture coordinate
+  sets are carried, `KHR_texture_transform` is applied, and normal mapping works
+  without vertex tangents. See below for why they arrive in a per-material
+  descriptor set rather than a per-instance index.
+- **Depth of field and shaped bokeh from a physical lens.** Focus distance,
+  f-number and sensor format drive a thin-lens circle of confusion read from
+  the scene's own depth buffer. The blur is a half-resolution scatter-as-gather
+  with separate near and far layers, so a defocused foreground spills over a
+  sharp subject, and bright highlights become circular or 3-9 bladed polygonal
+  bokeh. Autofocus, click-to-focus and a "sharp from X to Y" readout make up
+  the camera side. Off means off: the frame is then byte-identical to a renderer
+  without the feature.
 - **Sorted transparency, with partial shadows.** Objects with `transparency > 0`
   are held back, depth-sorted against the camera every frame, and blended after
   everything opaque with depth writes off. They both *receive* shadows and
@@ -76,7 +102,9 @@ the right for comparison.
   feature (for the shadow cube array) and `independentBlend` (for the frosted
   scatter channel); it degrades gracefully without the latter.
 - `slangc`, the Slang compiler
-- GLFW 3.3+, GLM, and nlohmann/json
+- GLFW 3.3+, GLM, nlohmann/json, cgltf (glTF 2.0), and Dear ImGui (fetched; it
+  ships no build system, so its sources and the GLFW/Vulkan backends are
+  compiled here)
 
 Only the Vulkan headers/loader are strictly required up front. CMake looks for
 `slangc` on `PATH`, then under `$SLANG_ROOT/bin` and `$VULKAN_SDK/bin` (recent
@@ -109,18 +137,42 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
 ./build/vulkan_shadow_demo
 ```
 
+Every scene that ships here runs with nothing else fetched. The one exception is
+`textured`, which places two Khronos sample models. They are 11 MB of
+third-party CC-BY assets, so they are downloaded on request rather than
+committed:
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DVSD_SAMPLE_MODELS=ON
+```
+
+That drops them into `assets/models/gltf/`, verified against pinned SHA-256
+hashes at a pinned upstream commit. Putting the `.glb` files there by hand works
+just as well.
+
 ## Controls
 
 | Input | Action |
 | --- | --- |
 | `W` `A` `S` `D` | Move (takes over from the default auto-orbit) |
 | `Q` / `E` | Move down / up |
+| Left click | Pick the object under the cursor; empty space clears |
+| Middle click, or `Option`+click | Focus on the point under the cursor (depth of field) |
+| `F` | Focus once on the centre of the screen, then hold it (Manual) |
 | Hold right mouse | Look around |
 | `Shift` | Move faster |
 | `Space` | Pause/resume the light animation |
 | `R` | Reset to the orbiting camera |
 | `P` | Write `screenshot.bmp` |
+| `F1` | Show/hide the controls panel |
 | `Esc` | Quit |
+
+The panel takes the mouse and keyboard while it has them, so dragging a slider
+does not also fly the camera — and for the same reason a click that lands on a
+panel picks nothing. Picking, focus clicks and `F` are off during a `--frames`
+run, which keeps a capture reproducible even though the panel is deliberately
+left up. A focus click never changes the selection, and a selection click never
+moves the focus.
 
 ## Options
 
@@ -138,8 +190,22 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
 --frost-radius N     scatter width at full frosting, in shadow texels (default 40;
                      clamped up to 2x the PCF kernel, 0 or less means off)
 --hdr                present in an HDR colour space if the surface offers one
+--no-ui              do not draw the ImGui panel
+--animation-time N   hold the glTF animation clock at N seconds
 --exposure N         linear exposure applied before the tonemap curve (default 1)
 --no-refraction      frosted materials do not blur the view through them
+--dof                start with depth of field on
+--no-dof             build no depth of field at all (wins over the flags below)
+--dof-standby        build depth of field, start with it off (a run with the
+                     panel does this anyway; --screenshot and --stats do not)
+--dof-force-passes   run the blur passes even when nothing would blur
+--dof-cycle N        toggle depth of field every N frames (validation coverage)
+--focus-distance M   manual focus at M metres (default: autofocus)
+--aperture N         f-number, 0.95 to 22     (default 2.8)
+--sensor-height MM   sensor format, 1 to 2000 (default 1200, a "miniature")
+--max-blur PX        blur radius cap in pixels, 0 to 48 (default 24)
+--blades N           aperture blades, 0 = circular or 3 to 9 (default 0)
+--dof-debug N        0 final, 1 CoC, 2 near field, 3 behind, 4 tiles, 5 focus plane
 --depth-prepass      add a depth-only subpass before shading
 --stats              report average GPU time per pass on exit
 --no-vsync           prefer IMMEDIATE present mode
@@ -162,9 +228,13 @@ keypress landing on the window cannot perturb the capture. That combination also
 
 ```
 assets/scenes/*.json  scene definitions: materials, objects, scatter blocks
-                      (default, materials, transparency)
+                      (default, frosted, materials, models, textured,
+                      transparency)
 src/scene.*           primitive meshes, material/instance types, packing
 src/scene_file.*      JSON parsing and validation
+src/gltf_loader.*     glTF 2.0 parsing: geometry, materials, texture sets
+src/gltf_animation.*  node hierarchies and TRS animation sampling
+src/texture_loader.*  image decoding (stb_image), data URIs, percent-decoding
 shaders/demo.slang    all techniques, each entry point tagged with
                       [[technique(...)]]; one may serve several
 cmake/ExtractTechniques.cmake
@@ -176,8 +246,14 @@ src/device.*          instance, physical/logical device, queues, allocation help
 src/swapchain.*       surface format/present mode selection, (re)creation
 src/scene.*           unit cube mesh, random box instances, vertex input layout
 src/camera.*          auto-orbit + free-fly camera
+src/dof_lens.hpp      thin-lens maths and the bokeh tap tables, shared by the
+                      app, the renderer and tests/dof_lens_check.cpp
+src/picking.*         camera ray, mesh AABB reject, Moller-Trumbore raycast
 src/renderer.*        render passes, shadow cubemap, pipelines, frame submission
-src/app.*             window, input, light animation, main loop
+src/app.*             window, input, light animation, focus, main loop
+tests/dof_lens_check.cpp
+                      CPU checks of the lens model and tap tables (ctest)
+docs/*-design.md      design iterations for the picker and depth of field
 ```
 
 ## Implementation notes
@@ -200,6 +276,117 @@ Two details are easy to get wrong and are worth calling out:
 
 The shadow cubemap is allocated per frame in flight, because frame *N+1* would
 otherwise overwrite the map frame *N* is still sampling.
+
+### The controls panel
+
+Dear ImGui draws into the **tonemap pass, after the curve**, so the UI is not
+itself tonemapped or exposed — a slider does not change colour as you drag the
+exposure it controls. Its Vulkan backend is compiled against that render pass,
+so the renderer owns it and it lives and dies with the renderer; the context and
+the GLFW half live in `App` and outlive any one renderer.
+
+Ambient colour, ambient intensity and exposure moved out of compile-time
+constants into `FrameContext`, alongside the light state — they are decided
+outside the renderer and arrive per frame, which is the separation the class
+already had. Exposure's slider is logarithmic, because it is a multiplier: the
+interesting range either side of 1 is symmetric in stops, not in linear units.
+
+**Loading a scene means rebuilding the renderer.** Scene contents decide formats,
+techniques and whole render passes — whether there is a transmittance channel, a
+scatter channel, a refraction split — so there is no "refill the buffers" path
+and pretending otherwise would be the bug. Two things make that safe:
+
+- The new scene is **resolved, parsed and built before the old renderer is
+  retired**, so a typo in a scene file is a message in the panel and a line on
+  stderr, with the current scene still on screen. Verified by loading a name
+  that does not exist mid-run: it reports the failure and the next load succeeds.
+- The Load button only records what was asked for; the swap happens **between
+  frames**. Destroying the renderer also shuts down ImGui's Vulkan backend, and
+  doing that inside an ImGui frame the backend is already recording into is the
+  obvious way to get a crash.
+
+The panel is suppressed for the two things it would falsify: a `--screenshot`
+capture, which has to be reproducible, and a `--stats` run, whose numbers should
+be the renderer's rather than the renderer's plus a UI. A plain `--frames` run
+keeps it, which is what makes it testable without a human at the keyboard — five
+scene reloads plus a deliberate failure run clean under validation that way.
+
+`F1` hides it; `--no-ui` never creates it.
+
+**Picking and the Selection window.** A left click casts a CPU ray through the
+scene's own vertex and index buffers — geometry is never freed after upload, so
+the copy in RAM is the one the GPU draws — and the nearest triangle names the
+authored object it belongs to. There is no ID buffer and no depth readback: the
+scene target is 4x MSAA with no integer resolve, and the depth target is created
+`DEPTH_STENCIL_ATTACHMENT`-only with `storeOp = DONT_CARE`, so neither is
+readable without building something new. And neither would answer the actual
+question, because `buildScene` groups instances by mesh and texture set and
+throws authorship away — so authorship is now *recorded on the way past*
+instead, in four tables the draw path never reads.
+
+Two details in that raycast are load-bearing:
+
+- The click is serviced **inside** the ImGui frame rather than from a GLFW mouse
+  callback. That gets the press edge, a `WantCaptureMouse` belonging to *this*
+  frame, and a cursor and window measured in the same units — window points, not
+  framebuffer pixels, which are 2x apart on a Retina display. Dividing points by
+  points is what makes the ratio cancel.
+- The object-space ray direction is **not** renormalised after
+  `mat3(inverse(model)) * direction`. Möller-Trumbore does not need a unit
+  direction, and leaving it alone keeps `t` in world units. Renormalising would
+  be a real bug: `default.json` scales the ground plane by 220, so a sphere at
+  world distance 100 would report 14.3 and beat a box at 30.
+
+The picked object gets a second window rather than a section of `Scene controls`
+— the watch alone contributes twelve material nodes, which would swamp a panel
+that already holds ambient, exposure, animation and scene loading. Its title is
+the fixed string `Selection`, never the object's name: ImGui keys the geometry it
+saves in `imgui.ini` on the window title, so a per-object title would mint an ini
+entry per click.
+
+Each node's albedo, metallic and roughness are live. Two sliders are shown
+**disabled with a reason** rather than hidden, because hiding them leaves the
+panel quietly incomplete:
+
+- `Transparency` is permanently fixed. It decides `isTransparent()`, which
+  decides which instance array a surface lives in, how it is batched, and whether
+  a shadow transmittance pass was built at all — none of which can change between
+  frames.
+- `Frost` is live only on a transparent material in a run where something reads
+  blur. `--no-refraction` leaves it live because shadow softening still reads it;
+  `--no-shadow-softening` leaves it live because refraction still does; with both
+  off, nothing does. The tooltip names whichever half is dead.
+
+Edits go through one function, `Renderer::editMaterial`, which re-stamps every
+instance the material owns and then marks both frames in flight dirty. That it is
+a single function is the point: a transparent surface exists twice, once in the
+camera-sorted scene array and once in the primitive-grouped copy the shadow pass
+reads, and the caster writes a transmittance the receiver divides back out. Write
+one and not the other and the glass shadows itself. The two index lists are
+filled in the same loop iteration at build time for exactly that reason.
+
+The dirty flag is one `bool` **per frame in flight**, not a countdown, and it
+starts `true`. Both halves matter. `drawFrame` returns early on an out-of-date
+swapchain before the upload and without advancing the frame index, so a counter
+can be spent twice on one frame and drop an edit made while the window is being
+resized. And the per-frame instance buffers are allocated and mapped but never
+written, so without the `true` initialiser a still scene with the panel up would
+bind unwritten memory into the shadow pass, the depth prepass and the scene pass
+at once — while the transparent array, which is rewritten every frame anyway,
+stayed correct. Verified by forcing the host-visible path on for every scene and
+re-running the whole six-scene capture matrix: byte-identical output, which also
+proves vertex fetch from `HOST_VISIBLE|HOST_COHERENT` yields the same floats as
+from device-local memory.
+
+**One trap worth recording.** The CMake first said
+`target_compile_definitions(imgui PUBLIC IMGUI_IMPL_VULKAN_NO_PROTOTYPES=0)`.
+The backend tests that with `#if defined(...)`, so defining it to *zero* still
+switched it to a function-pointer table that nothing filled, and every Vulkan
+call inside ImGui became a null pointer — an instant segfault before the first
+frame. Worse, the crash produced no output, so a `grep -c` for validation
+messages returned a perfectly healthy `0`. The lesson is not about ImGui: it is
+that a count of zero from a process you never checked the exit code of means
+nothing at all.
 
 ### HDR: composite in linear, tonemap once
 
@@ -640,6 +827,119 @@ A scene consisting *only* of transparent objects is legal and is exercised in
 the test matrix: it leaves the opaque draw empty, which previously left a vertex
 binding unbound for the light-marker draw.
 
+### Depth of field and bokeh
+
+The design iteration behind this is in [docs/dof-design.md](docs/dof-design.md).
+In short:
+
+**One lens, one knob for scale.** The field of view is fixed, so the focal
+length is not an input: it is `f = 0.5 * sensorHeight * |proj[1][1]|`. The blur
+radius of a surface at planar depth `z`, in framebuffer pixels, is the thin-lens
+
+```
+r(z) = K * (z - s) / z,     K = f^2 / (2 N (s - f)) * H / h
+```
+
+for focus distance `s`, f-number `N`, framebuffer height `H` and sensor height
+`h`. It is signed: negative in front of the focus plane. Sensor height is the
+only scale control, because at a fixed field of view "how big is this scene"
+and "how big is the sensor" are the same question. A full-frame camera blurs
+this scene's background by 0.1 px at f/2.8 from 60 m. So the default format is
+**Miniature** (a 1.2 m "sensor"), which gives 4.9 px and the tilt-shift look;
+real formats are one click away in the panel. The panel's "Sharp from X to Y,
+hyperfocal H" readout uses the usual sensor-diagonal / 1500 criterion, which
+explains at a glance why a small format looks sharp everywhere.
+
+**The passes.** All of them are fullscreen triangles on the tonemap pass's
+vertex path:
+
+1. **Prefilter** (half resolution). Downsamples colour with a Karis-style
+   sparkle weight, so a single bright texel does not flicker as a disc. Luma
+   above 64 is clamped. Alpha stores the *front-most* CoC among the four samples.
+2. **Tile rows, tile max.** The largest foreground radius over 24-half-pixel
+   tiles, dilated by one tile, so a blurred foreground reaches past its own
+   silhouette.
+3. **Gather** (two render targets). Up to 81 taps on up to four concentric
+   rings, sized to the tile's radius. It writes a premultiplied **near** layer
+   and a **far** layer. The far layer inpaints behind foreground texels rather
+   than smearing them.
+4. **Fill.** A 3x3 tent that closes the gaps between rings.
+5. **Composite**, folded into the tonemap pass as a second pipeline on the
+   same render pass. It reads the per-sample depth again at full resolution.
+   The far layer is weighted per texel against this pixel's CoC, so the
+   background never bleeds onto the subject, and the near layer goes over the
+   top.
+
+The scene's depth buffer is the depth source. The DoF pass needs to sample it,
+so a **twin** of the scene render pass stores depth and ends it in
+`DEPTH_STENCIL_READ_ONLY_OPTIMAL`. The twin is used only on frames that blur.
+The two passes must stay render-pass compatible, so their subpass dependencies
+are compared with `memcmp` at startup. The final layout transition needs a
+dependency on the depth write, and synchronisation validation caught that
+before anything else did. Both twins carry that dependency, which keeps them
+identical.
+
+At MSAA, one pixel can hold samples on both sides of the focus plane. Their
+mean CoC is near zero, but the resolved colour is still part foreground. The
+composite therefore also takes the mean *absolute* CoC. Where the two disagree,
+the pixel straddles focus, and the background behind it is taken unrejected.
+Without that, a sharp one-pixel outline showed through every blurred
+foreground edge.
+
+**Shaped bokeh.** A polygonal aperture scales each tap's radius by the
+polygon's distance function at that angle. `Roundness` blends that towards
+1, and `Rotation` turns it counter-clockwise. Each ring's weights are
+renormalised to the same total, so the shape changes but the energy does not:
+an isolated highlight carries the same light as a disc to within 2.3% for
+three to nine blades. Five blades put a vertex at 12 o'clock. The table is
+rebuilt only when blades, rotation or roundness change, and
+`tests/dof_lens_check.cpp` checks on the CPU that every ring keeps its
+weight, that the near gather's weights sum to one, and which way the shape
+points.
+
+**Off means off.** Whether depth of field *can* run is decided once, before any
+layout exists. A run that does not want it (`--no-dof`, or a `--screenshot` or
+`--stats` run without `--dof`) creates exactly the Vulkan objects it did before
+the feature existed. A frame whose lens cannot blur anything by half a pixel is
+recorded exactly as with DoF off: the plain pass, no DoF passes, the plain
+tonemap. That covers `--max-blur 0` and a full-frame camera. The capture matrix
+is byte-identical to the pre-feature renderer in all three of these cases:
+- DoF off;
+- `--dof --max-blur 0`;
+- `--dof --max-blur 0 --dof-force-passes`, which runs all five passes and still
+  has to reproduce every in-focus pixel bit for bit.
+
+`--dof-cycle N` toggles it every N frames, so one validation run crosses every
+on/off boundary.
+
+**Focus.** Distances are planar (along the view axis), because that is what the
+depth buffer measures. Autofocus casts the existing CPU picker's ray through
+the screen centre every sixth frame. It skips transparent hits: glass and smoke
+write no depth, so focusing on them would blur the thing actually aimed at. The
+first hit snaps focus there. After that, focus follows in **diopters** with a
+0.12 s time constant, because equal steps of `1/s` are equal steps of blur, so a
+rack from 2 m to 60 m neither jumps nor crawls. Under `--frames` the cadence is
+the frame index and the step is fixed, so autofocused captures reproduce. A
+middle click or `Option`+click focuses on the point under the cursor, `F`
+focuses once on the centre, and both switch to Manual.
+
+**Cost**, `--stats` at the default 3200x1800 framebuffer on an Apple M5:
+
+| settings | DoF passes | frame total |
+| --- | --- | --- |
+| off | - | 8.3 ms |
+| Miniature, f/2.8, 24 px cap (25 taps) | 2.73 ms | 10.7 ms |
+| 48 px cap (81 taps) | 3.33 ms | |
+| 48 px cap, f/1.4 | 3.52 ms | |
+
+**Known limitations.**
+- Transparent surfaces take the blur of whatever is behind them.
+- The foreground bokeh is not inverted relative to the background's.
+- With MSAA, an infinite scene colour resolves to a huge finite one and is
+  capped like any other highlight.
+- On this GPU, the split of time between the scene pass and the DoF passes is
+  approximate.
+
 ### Does the depth prepass actually help?
 
 No — not on this GPU. Average scene-pass GPU time from `--stats`, best of four
@@ -702,6 +1002,271 @@ desktop drivers and it is what the six-face problem naturally wants to be — bu
 if you are targeting Apple hardware, `--no-multiview` is not leaving anything on
 the table. Measure on your own target before assuming either way.
 
+### glTF 2.0 models
+
+An object names a file instead of a built-in primitive:
+
+```json
+{ "model": "../models/monument.gltf", "position": [0, 0, 0], "scale": [5, 5, 5] }
+```
+
+`.gltf` and `.glb` both work, and the path is resolved **relative to the scene
+file** that names it — which is what anyone editing the pair expects — falling
+back to the working directory. Parsing is [cgltf](https://github.com/jkuhlmann/cgltf),
+which handles glTF **2.0 and nothing else**: a 1.0 file is reported as a
+different format rather than half-read.
+
+**One mesh per material, not one mesh per file.** This renderer draws one
+material per draw call — material data rides in the per-instance vertex
+attributes — so merging a model into a single mesh would force it to pick one
+material and lose the rest. A file's primitives are instead grouped by material,
+each group becoming a mesh, and a placed object expands into one instance per
+group sharing its transform. The shipped `models` scene has a two-material file:
+its pedestal stays stone and its orb stays brass, from one line of JSON.
+
+Give the object a `material` and it overrides *every* part of the model —
+useful, and how the same file appears again in that scene as a single frosted
+jade piece. That override replaces the model's maps too, so the file is read
+without them and none are decoded; see [Textures](#textures).
+
+glTF's own material model is metallic-roughness, which this renderer already
+speaks, so `baseColorFactor`, `metallicFactor` and `roughnessFactor` map
+directly, and the five texture slots that scale them are read too — see
+[Textures](#textures). `alphaMode: BLEND` becomes `transparency` (glTF's alpha
+is opacity, this renderer's knob is its complement), and so does
+`KHR_materials_transmission`. What is ignored is ignored rather than
+approximated: `alphaMode: MASK` is a cutout needing a `discard` this renderer
+has no path for, so it is treated as opaque. `BLEND` has a narrower version of
+the same limit — opaque-versus-blended is decided when the scene is built, before
+any image is decoded, so it follows `baseColorFactor`'s alpha alone; a material
+that leaves that at 1 and carries its coverage in the base colour map's alpha
+draws opaque.
+
+Node transforms are baked into the vertices as the file is read, with normals
+taken through the inverse transpose so non-uniform scale in the node hierarchy
+does not shear them. Primitives that are not triangles are skipped with a count
+on stderr; a primitive without normals gets flat ones, which is what the spec
+says to do; a non-indexed primitive gets indices generated.
+
+**Geometry is addressed by mesh id, not by the `Primitive` enum.** The four
+built-ins simply occupy ids 0–3 and anything loaded appends after them, so
+batching, depth sorting and the shadow passes never learn that models exist. A
+file is loaded once however many objects place it — the `models` scene reports
+**6 meshes** for four placements of a two-material file.
+
+**Tested against the Khronos samples.** `DamagedHelmet` (15,452 triangles, one
+material) and `ChronographWatch` (14 nodes, 19 primitives, 100,002 triangles,
+29 declared materials) both load from `.glb` and render. Together with the
+ground plane that is 115,468 triangles — exactly 2 + 15,452 + 100,002 + 12 for
+the light marker, which is the arithmetic worth checking, because a loader that
+drops or duplicates a primitive still produces a plausible picture.
+
+The watch resolves to **12** submeshes, not 29: most of its materials are
+`KHR_materials_variants` alternatives that no primitive references by default,
+and grouping is by the material actually assigned. Reading the geometry of both
+costs **6 ms**: the demo reaches its first frame in 162 ms on the floor-only
+scene and 168 ms with both models placed and their materials overridden, which
+is the placement that reads geometry and nothing else. Their maps cost thirty
+times that — see [Textures](#textures). At 1280×720 the `textured` scene's
+shadow pass — 115k triangles through eighteen views — is 3.2 ms and its scene
+pass 9.0 ms.
+
+`KHR_materials_transmission` **is** read, and it matters here: the watch's glass
+face declares transmission rather than alpha, so ignoring the extension would
+render it solid, which is the one reading that is certainly wrong. The factor
+becomes `transparency`, and roughness carries over as `blur`, because in glTF
+the number that blurs a reflection is the number that blurs what is seen
+through.
+
+Both models bring their maps with them, which is what the helmet needs to look
+like anything: its `baseColorFactor` is white and every bit of its colour lives
+in a texture. The `textured` scene places the pair.
+
+The sample files are not committed — 11 MB of third-party CC-BY assets — but
+they are not a manual step either: configure with `-DVSD_SAMPLE_MODELS=ON` and
+CMake fetches both against pinned hashes, or point a scene's `model` at wherever
+you already have them.
+
+### Textures
+
+All five slots of glTF's metallic-roughness material are read and sampled — base
+colour, metallic-roughness, normal, occlusion and emissive — each with its own
+`KHR_texture_transform` and its own choice of `TEXCOORD` set. The `textured`
+scene is the one that exercises them:
+
+```bash
+./build/vulkan_shadow_demo --scene textured
+```
+
+```
+Scene:    "textured glTF" from assets/scenes/textured.json
+          16 objects (1 transparent), 115468 triangles, 19 meshes
+Textures: 13 images -> 13 GPU textures, 176 MB with mips
+          10 material sets, 2 samplers
+```
+
+**A descriptor set per material, not a texture index per instance.** The
+tempting design is an array of samplers with each instance carrying an index
+into it — one draw for the whole scene. Vulkan 1.1 without
+`VK_EXT_descriptor_indexing` forbids it: a descriptor index has to be
+*dynamically uniform*, and an index that varies per instance inside an
+instanced draw is the definition of not being that. So the maps live in **set 1,
+bound per draw**, and the batching key in `scene.cpp` grew a second half to
+match — a batch is now one mesh *and* one texture set. `DrawBatch` says so in
+its own comment, because a key that quietly stops splitting is a bug that looks
+like a performance win.
+
+The cost of that split is bounded by making entry 0 of the texture-set array the
+**untextured default**. Every built-in primitive and every material written in a
+scene file names it, so a scene with no models still batches exactly as it did
+before textures existed — and binds set 1 once for the whole frame, not once per
+draw. That is checked rather than asserted: `default`, `materials`,
+`transparency` and `frosted` render **byte-identical** BMPs to a build of the
+last commit that predates both glTF loading and this feature.
+
+**The shadow pass must not bind set 1 — and this is not an optimisation.** Two
+pipeline layouts are compatible for set *N* only when sets 0…*N* match *and*
+their push-constant ranges match. The shadow layout has neither: it defines set
+0 differently and takes a push constant the scene layout does not. Binding set 1
+with the scene layout while the shadow pipeline is bound therefore *disturbs*
+set 0, and the next shadow draw finds nothing valid at binding 0 — which is
+exactly the validation error this shortcut produced before `recordOpaque` grew
+its `textured` argument. The shadow pass shades nothing, so it walks the same
+batches and binds none of them.
+
+**sRGB is a property of the format, not a decision in the shader.** Base colour
+and emissive carry colour and are uploaded as `R8G8B8A8_SRGB`, so the hardware
+decodes to linear on every fetch — for free, and correctly filtered, which a
+`pow()` in the shader is not. Normal, metallic-roughness and occlusion carry
+numbers rather than colours and are `UNORM`. Because the choice belongs to the
+image view, a file that used one image as both would need it uploaded twice, and
+the texture cache is keyed on `(image, colour space)` for that reason. Neither
+sample file does it, which is why the banner above reads 13 → 13.
+
+**Emission is the one term that is not lit.** `emissiveFactor` times the emissive
+map, scaled by `KHR_materials_emissive_strength`, is added to the shaded colour
+after the light loop and after ambient occlusion — occlusion darkens indirect
+light, and a surface that emits does not care how enclosed it is. Nothing else
+touches it: not `NdotL`, not the shadow lookup, not `metallic`. It lands in the
+linear `R16G16B16A16_SFLOAT` target, so a factor above 1 — which
+`emissive_strength` exists to produce — rolls off through the tonemap instead of
+clipping, the same path the light markers take at `kMarkerEmissive = 6`. The
+helmet's material is the case in the box: `emissiveFactor` is `[1, 1, 1]` and its
+map is what confines the glow to the rings and glyphs on its side panel, some
+10% of its pixels.
+
+Which is also why a missing emissive map is not treated like the others. Every
+slot that fails to decode falls back to its factor, because a factor is a fair
+stand-in for a map — except here, where the factor is white and the map is the
+only thing saying *where* the glow is. Falling back would turn that helmet into a
+solid white lamp, so an emissive slot that names an image it could not read
+(unreadable file, or a Basis Universal or WebP payload this build cannot decode)
+takes its factor to black instead, which is glTF's own value for no emission.
+
+**Normal mapping without vertex tangents.** `Vertex` carries no tangent, and
+glTF supplies one only when it feels like it — the helmet's normal-mapped mesh
+has none, the watch's band does. Rather than carry an attribute that is
+sometimes absent and sometimes ignored, the tangent frame is rebuilt in the
+fragment shader from `ddx`/`ddy` of the world position and of the texture
+coordinate, which is the same information a baked tangent encodes. Degenerate
+frames are real — a primitive whose UVs are all zero yields one with no length —
+so the frame is length-checked and the interpolated normal returned unchanged
+rather than normalized into a black surface.
+
+That derivative frame is also why `hasMap()` reads from the **uniform buffer**
+and not from a per-instance attribute. Derivatives inside non-uniform control
+flow are undefined; a flag that is constant for the whole draw keeps the branch
+around `ddx` uniform. It reads like a free optimisation waiting to be made, and
+it is not.
+
+**Both texture coordinate sets ride in one `float4`.** glTF lets each slot pick
+its set, and the watch actually uses the freedom: its band and clasp read baked
+occlusion off `TEXCOORD_1` while everything else reads `TEXCOORD_0`. Packing
+them as `xy` and `zw` keeps that to one vertex attribute and one varying instead
+of two of each.
+
+**An empty slot still points at something.** The shader branches around missing
+maps, but a descriptor must be valid whether or not it is sampled, so unused
+slots get one of two 1×1 textures: white, the identity for every map that
+multiplies, and a flat +Z normal. Choosing defaults that are also the right
+answer means a mis-set `hasMap` flag degrades instead of exploding.
+
+**Mips are not optional here.** A 2048-square map on a hundred-pixel object
+aliases into crawling noise without them, so each texture gets a full chain
+built on the GPU by a `vkCmdBlitImage` ladder — after a format query, because
+blitting needs linear filtering support and a class of corruption that only
+appears on some driver is worth one query to avoid. Sampling is trilinear with
+16× anisotropy and `VK_LOD_CLAMP_NONE`; magnification is the one filter glTF
+gets to choose, since a pixel-art texture asking for `NEAREST` means it. One
+`VkSampler` is made per distinct addressing mode rather than per texture — the
+watch's eight images share two.
+
+**What it costs, and how not to pay it.** The two sample models are 190 ms of
+decode and upload (162 ms to first frame without them, 358 ms with) and 176 MB
+of device memory once mipped. Both are skipped entirely when a scene file gives
+a model its own `material`: that override replaces the model's maps, so the
+loader is told up front not to decode them, and the same scene starts in 168 ms
+with no `Textures:` line at all. The decision is per *file*, taken before the
+first load — a file placed once with an override and once without still gets its
+maps, since one of the two placements will sample them. The decoded pixels are
+freed as soon as they are on the GPU — 131 MB that would otherwise sit in RAM
+for the life of the process with nothing left to read them.
+
+### Animation
+
+TRS animation plays: `translation`, `rotation` and `scale` channels with
+`LINEAR`, `STEP` and `CUBICSPLINE` interpolation, looped per animation over its
+own duration. Rotations **slerp** rather than lerp, or a hand visibly slows in
+the middle of every keyframe interval.
+
+The obstacle was not parsing. It was that the loader baked node transforms into
+the vertices and merged geometry by material across nodes — so an animated
+node's transform had stopped existing, and its geometry had been mixed in with
+everything sharing its material. In `ChronographWatch`, `Hand Hours`,
+`Hand Minutes` and `Hand Seconds` are three nodes sharing two materials: merged,
+the seconds hand was not addressable any more.
+
+So the grouping is now **conditional**. A channel target and everything beneath
+it is marked animated (propagated to a fixed point, because glTF does not
+promise parents come before children). Static geometry still merges by material
+with its transform baked, exactly as before — the `models` scene is
+**byte-identical**. Animated geometry is kept in node-local space and grouped
+per (node, material), with its world matrix evaluated each frame and folded into
+the instance transform. Splitting only what moves keeps the batching that
+matters: the watch gains two meshes out of nineteen.
+
+Instance buffers follow the same rule. The opaque and shadow-caster arrays are
+uploaded once and shared between frames in flight; an animated scene allocates a
+copy per frame instead, because rewriting a shared buffer while an earlier frame
+still reads it is a race. A scene with no animation allocates neither.
+
+**Verified by where the pixels changed, not that they changed.** Holding the
+camera, lights and clock fixed with `--animation-time` and varying only the
+animation time, the difference between t=0 and t=15 s is **1,748 pixels inside a
+51×107 box** on the watch face, and the rest of a 1000×600 frame is byte-
+identical. That is the check worth making: it says the hand moved *and* that
+nothing else did, which a whole-image diff cannot distinguish from a bug that
+nudges the world.
+
+`--animation-time N` pins the clock so a capture shows a chosen pose; the panel
+gains play/pause, a speed slider and a scrub bar. Animated scenes stay
+reproducible under `--frames` because the clock runs on the same fixed timestep
+as everything else — three runs of an animated capture are byte-identical.
+
+**Not implemented, and said so at load:** vertex skinning and morph targets.
+A file using either gets a note on stderr naming the count, rather than quietly
+rendering its bind pose — which is exactly how the watch's frozen second hand
+went unnoticed before.
+
+Error paths name the problem rather than the symptom:
+
+| input | message |
+| --- | --- |
+| glTF 1.0 | `glTF 1.0 is not supported, only 2.0` |
+| corrupt or non-glTF | `malformed JSON` |
+| valid 2.0, no meshes | `contains no triangle geometry` |
+| wrong path | `no such file 'nope.gltf' (looked beside <scene>, then relative to the working directory)` |
+
 ### Scene files
 
 A scene is a JSON document with three optional sections. `materials` names
@@ -735,16 +1300,18 @@ typo'd `"metalic"` would otherwise silently leave the surface a dielectric:
 
 ```
 error: scene file: materials.m: unknown field "metalic"
-       (allowed: color metallic roughness transparency)
+       (allowed: color metallic roughness transparency blur)
 ```
 
 JSON has no comments, so a `"//"` key is ignored anywhere, as is a bare string
 inside an array — which is how the shipped scenes annotate themselves.
 
-Three scenes are included: `default` (the box field, plus material and
-transparency examples), `materials`, a clean sweep of metallic, roughness and
-transparency, and `transparency`, which exercises transparent objects casting
-and receiving shadows:
+Six scenes are included. Three are written in primitives alone: `default` (the
+box field, plus material and transparency examples), `materials`, a clean sweep
+of metallic, roughness and transparency, and `transparency`, which exercises
+transparent objects casting and receiving shadows. `frosted` adds the see-through
+blur to that last one. The remaining two place glTF files: `models` for their
+geometry and `textured` for their maps as well.
 
 ```bash
 ./build/vulkan_shadow_demo --scene materials
@@ -773,6 +1340,15 @@ both a sharp mirror and a frosted window, and one number cannot say that.
 
 Transparent objects cast partial, tinted, optionally soft-edged shadows — see
 below.
+
+Three of the five are editable at runtime from the Selection window: `color`,
+`metallic` and `roughness`. `blur` joins them on a transparent material in a run
+where something still reads it. `transparency` never does — it is what decided
+the scene's array layout, batching and pass structure, and those are fixed when
+the renderer is built. All five reach an instance through one function,
+`applyMaterialToInstance`, whether they arrive from a scene file at load or from
+a slider mid-frame, so the roughness floor, the transparency-to-alpha inversion
+and the blur gate exist once and cannot drift apart.
 
 ### Declaring techniques
 

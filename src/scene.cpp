@@ -1,9 +1,15 @@
 #include "scene.hpp"
 
+#include "gltf_loader.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <map>
+#include <set>
+#include <string>
+#include <utility>
 
 namespace vsd {
 namespace {
@@ -15,12 +21,25 @@ struct Mesh {
     std::vector<uint32_t> indices;
 };
 
+// The four corners in winding order carry the unit square in the same order, so
+// a texture lands on a quad the right way up whichever face it is.
+constexpr glm::vec2 kQuadUv[4] = {{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}};
+
 void addQuad(Mesh& mesh, const glm::vec3& normal, const glm::vec3 corners[4]) {
     const uint32_t base = static_cast<uint32_t>(mesh.vertices.size());
-    for (int i = 0; i < 4; ++i) mesh.vertices.push_back({corners[i], normal});
+    for (int i = 0; i < 4; ++i) {
+        // The built-ins have one texture coordinate set, so TEXCOORD_1 mirrors
+        // it: a material that asks for the second set on a primitive gets the
+        // first rather than a degenerate zero.
+        mesh.vertices.push_back(
+            {corners[i], normal, {kQuadUv[i].x, kQuadUv[i].y, kQuadUv[i].x, kQuadUv[i].y}});
+    }
     mesh.indices.insert(mesh.indices.end(),
                         {base + 0, base + 1, base + 2, base + 2, base + 3, base + 0});
 }
+
+// TEXCOORD_0 and TEXCOORD_1 set alike, for the built-in primitives.
+constexpr glm::vec4 bothUv(float u, float v) { return {u, v, u, v}; }
 
 // A unit quad in XZ with its face at y = 0, wound counter-clockwise seen from
 // above. Scaling this is how a scene file makes a large ground plane.
@@ -61,7 +80,12 @@ Mesh makeSphere(uint32_t rings = 24, uint32_t segments = 48) {
                 2.0f * kPi * static_cast<float>(segment) / static_cast<float>(segments);
             const glm::vec3 normal{std::sin(phi) * std::cos(theta), std::cos(phi),
                                    std::sin(phi) * std::sin(theta)};
-            mesh.vertices.push_back({normal * 0.5f, normal});
+            // Equirectangular: longitude across, latitude down. The seam falls
+            // on the duplicated segment == segments column, which is why the
+            // ring loop runs to segments inclusive.
+            const float u = static_cast<float>(segment) / static_cast<float>(segments);
+            const float v = static_cast<float>(ring) / static_cast<float>(rings);
+            mesh.vertices.push_back({normal * 0.5f, normal, bothUv(u, v)});
         }
     }
     const uint32_t stride = segments + 1;
@@ -88,8 +112,9 @@ Mesh makeCylinder(uint32_t segments = 48) {
         const float theta =
             2.0f * kPi * static_cast<float>(segment) / static_cast<float>(segments);
         const glm::vec3 normal{std::cos(theta), 0.0f, std::sin(theta)};
-        mesh.vertices.push_back({{normal.x * h, -h, normal.z * h}, normal});
-        mesh.vertices.push_back({{normal.x * h, h, normal.z * h}, normal});
+        const float     u = static_cast<float>(segment) / static_cast<float>(segments);
+        mesh.vertices.push_back({{normal.x * h, -h, normal.z * h}, normal, bothUv(u, 1.0f)});
+        mesh.vertices.push_back({{normal.x * h, h, normal.z * h}, normal, bothUv(u, 0.0f)});
     }
     for (uint32_t segment = 0; segment < segments; ++segment) {
         const uint32_t a = segment * 2;
@@ -101,11 +126,17 @@ Mesh makeCylinder(uint32_t segments = 48) {
         const float     y      = cap == 0 ? h : -h;
         const glm::vec3 normal = cap == 0 ? glm::vec3{0, 1, 0} : glm::vec3{0, -1, 0};
         const uint32_t  center = static_cast<uint32_t>(mesh.vertices.size());
-        mesh.vertices.push_back({{0.0f, y, 0.0f}, normal});
+        // A cap is the unit square's inscribed disc, so a texture reads as a
+        // disc on the end of the cylinder rather than as a stretched strip.
+        mesh.vertices.push_back({{0.0f, y, 0.0f}, normal, bothUv(0.5f, 0.5f)});
         for (uint32_t segment = 0; segment <= segments; ++segment) {
             const float theta =
                 2.0f * kPi * static_cast<float>(segment) / static_cast<float>(segments);
-            mesh.vertices.push_back({{std::cos(theta) * h, y, std::sin(theta) * h}, normal});
+            const float c = std::cos(theta);
+            const float sn = std::sin(theta);
+            mesh.vertices.push_back({{c * h, y, sn * h},
+                                     normal,
+                                     bothUv(0.5f + c * 0.5f, 0.5f + sn * 0.5f)});
         }
         for (uint32_t segment = 0; segment < segments; ++segment) {
             const uint32_t a = center + 1 + segment;
@@ -129,21 +160,33 @@ Mesh makePrimitive(Primitive primitive) {
     return makeBox();
 }
 
+}  // namespace
+
+void applyMaterialToInstance(const Material& material, InstanceData& instance) {
+    instance.color = glm::vec4(material.color,
+                               1.0f - std::clamp(material.transparency, 0.0f, 1.0f));
+    // Component-wise, never a whole-vector assignment: .z is the unlit-marker
+    // flag and .w is the grid flag, and neither belongs to the material.
+    instance.surface.x = std::clamp(material.metallic, 0.0f, 1.0f);
+    instance.surface.y = std::clamp(material.roughness, 0.02f, 1.0f);
+    instance.blur      = material.isBlurred() ? std::clamp(material.blur, 0.0f, 1.0f) : 0.0f;
+}
+
 InstanceData toInstance(const SceneObject& object) {
     InstanceData instance{};
-    instance.model = object.model;
-    instance.color = glm::vec4(object.material.color,
-                               1.0f - std::clamp(object.material.transparency, 0.0f, 1.0f));
-    instance.surface = glm::vec4(std::clamp(object.material.metallic, 0.0f, 1.0f),
-                                 std::clamp(object.material.roughness, 0.02f, 1.0f), 0.0f,
-                                 object.grid ? 1.0f : 0.0f);
-    instance.blur = object.material.isBlurred()
-                        ? std::clamp(object.material.blur, 0.0f, 1.0f)
-                        : 0.0f;
+    instance.model     = object.model;
+    instance.surface.z = 0.0f;                        // not the light marker
+    instance.surface.w = object.grid ? 1.0f : 0.0f;
+    applyMaterialToInstance(object.material, instance);
     return instance;
 }
 
-}  // namespace
+const glm::mat4& instanceModel(const SceneData& scene, const PickableInstance& pickable) {
+    return pickable.opaqueIndex >= 0
+               ? scene.opaqueInstances[static_cast<size_t>(pickable.opaqueIndex)].model
+               : scene.transparentInstances[static_cast<size_t>(pickable.transparentIndex)]
+                     .data.model;
+}
 
 const char* primitiveName(Primitive primitive) {
     switch (primitive) {
@@ -166,54 +209,352 @@ bool primitiveFromName(const std::string& name, Primitive& out) {
     return false;
 }
 
+bool applySceneAnimation(SceneData& scene, float time) {
+    if (scene.animatedInstances.empty()) return false;
+
+    // One evaluation per hierarchy, not per instance: four placements of the
+    // same model share the node matrices and differ only in where they sit.
+    std::vector<std::vector<glm::mat4>> world(scene.hierarchies.size());
+    for (size_t h = 0; h < scene.hierarchies.size(); ++h) {
+        world[h] = evaluateGltfNodes(scene.hierarchies[h], time);
+    }
+
+    for (const AnimatedInstance& animated : scene.animatedInstances) {
+        const std::vector<glm::mat4>& nodes = world[animated.hierarchy];
+        if (animated.node >= nodes.size()) continue;
+        const glm::mat4 model = animated.objectTransform * nodes[animated.node];
+
+        if (animated.opaqueIndex >= 0) {
+            scene.opaqueInstances[static_cast<size_t>(animated.opaqueIndex)].model = model;
+        }
+        if (animated.transparentIndex >= 0) {
+            scene.transparentInstances[static_cast<size_t>(animated.transparentIndex)]
+                .data.model = model;
+        }
+        if (animated.transparentShadowIndex >= 0) {
+            scene.transparentShadowInstances[
+                static_cast<size_t>(animated.transparentShadowIndex)].model = model;
+        }
+    }
+    return true;
+}
+
 SceneData buildScene(std::string name, const std::vector<SceneObject>& objects) {
     SceneData scene;
     scene.name = std::move(name);
 
-    // One vertex/index buffer holding every primitive back to back.
-    for (uint32_t i = 0; i < kPrimitiveCount; ++i) {
-        const Mesh mesh = makePrimitive(static_cast<Primitive>(i));
-        PrimitiveRange& range = scene.ranges[i];
+    // Index 0 of both is the default: the untextured material set, and a plain
+    // repeating sampler. Everything that has no textures of its own - every
+    // built-in primitive, every material a scene file writes out by hand -
+    // names set 0, so the ordinary scene ends up with exactly one texture
+    // descriptor set and its draw batching is untouched by any of this.
+    scene.textureSets.emplace_back();
+    scene.samplers.emplace_back();
+
+    // Appends one mesh's geometry to the shared buffers and hands back its id.
+    // Also the only moment the geometry is grouped by mesh, so the object-space
+    // bounds the picker rejects against are accumulated here rather than
+    // recovered later from the concatenated buffers.
+    auto appendMesh = [&scene](const std::vector<Vertex>& vertices,
+                               const std::vector<uint32_t>& indices) {
+        PrimitiveRange range;
         range.vertexOffset = static_cast<int32_t>(scene.vertices.size());
         range.firstIndex   = static_cast<uint32_t>(scene.indices.size());
-        range.indexCount   = static_cast<uint32_t>(mesh.indices.size());
-        scene.vertices.insert(scene.vertices.end(), mesh.vertices.begin(), mesh.vertices.end());
-        scene.indices.insert(scene.indices.end(), mesh.indices.begin(), mesh.indices.end());
+        range.indexCount   = static_cast<uint32_t>(indices.size());
+
+        MeshBounds bounds;
+        if (!vertices.empty()) {
+            bounds.min = bounds.max = vertices.front().position;
+            for (const Vertex& vertex : vertices) {
+                bounds.min = glm::min(bounds.min, vertex.position);
+                bounds.max = glm::max(bounds.max, vertex.position);
+            }
+        }
+        scene.meshBounds.push_back(bounds);
+
+        scene.vertices.insert(scene.vertices.end(), vertices.begin(), vertices.end());
+        scene.indices.insert(scene.indices.end(), indices.begin(), indices.end());
+        scene.meshes.push_back(range);
+        return static_cast<MeshId>(scene.meshes.size() - 1);
+    };
+
+    // The built-ins take ids 0..kPrimitiveCount-1, so meshIdFor() is a cast.
+    for (uint32_t i = 0; i < kPrimitiveCount; ++i) {
+        const Mesh mesh = makePrimitive(static_cast<Primitive>(i));
+        appendMesh(mesh.vertices, mesh.indices);
     }
 
     // The tonemap pass's triangle, in clip space directly: (-1,-1), (3,-1) and
     // (-1,3) cover the viewport with one triangle and no diagonal seam. The
     // normal is unused but the vertex layout has one, so it gets a sane value.
     scene.fullscreenFirstVertex = static_cast<uint32_t>(scene.vertices.size());
-    scene.vertices.push_back({{-1.0f, -1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}});
-    scene.vertices.push_back({{3.0f, -1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}});
-    scene.vertices.push_back({{-1.0f, 3.0f, 0.0f}, {0.0f, 0.0f, 1.0f}});
+    scene.vertices.push_back({{-1.0f, -1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, bothUv(0.0f, 0.0f)});
+    scene.vertices.push_back({{3.0f, -1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, bothUv(2.0f, 0.0f)});
+    scene.vertices.push_back({{-1.0f, 3.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, bothUv(0.0f, 2.0f)});
 
-    // Opaque instances are grouped by primitive so each group is one draw;
-    // transparent ones are held back to be depth-sorted every frame.
-    std::map<uint32_t, std::vector<InstanceData>> opaqueByPrimitive;
+    // A glTF file is loaded once however many objects reference it, and becomes
+    // one mesh per part: static parts merged by material, animated ones kept
+    // per node so their transforms stay separable.
+    struct LoadedModel {
+        std::vector<MeshId>   meshes;
+        std::vector<Material> materials;
+        std::vector<uint32_t> textureSets;  // already scene-global indices
+        std::vector<int32_t>  nodes;        // -1 for a static, pre-baked part
+        int32_t               hierarchy = -1;  // index into scene.hierarchies
+        // Which glTF material each part came from, and what that material is
+        // called. Parts are split per animated node, so two parts can share a
+        // material index - which is exactly what puts them back under one entry
+        // in the picker's list.
+        std::vector<int32_t>     materialIndices;
+        std::vector<std::string> materialNames;
+    };
+    std::map<std::string, LoadedModel> models;
+
+    // Which files anything will sample the maps of. A scene file that gives a
+    // model its own material replaces those maps, so a file placed only that
+    // way is read without them - see loadGltfFile. Settled before the first
+    // load rather than per object, because the same file may be placed both
+    // ways and is read once however many objects place it.
+    std::set<std::string> texturedModels;
     for (const SceneObject& object : objects) {
-        if (object.material.isTransparent()) {
-            TransparentInstance instance;
-            instance.data      = toInstance(object);
-            instance.primitive = object.primitive;
-            instance.center    = glm::vec3(object.model[3]);
-            scene.transparentInstances.push_back(instance);
-        } else {
-            opaqueByPrimitive[static_cast<uint32_t>(object.primitive)].push_back(
-                toInstance(object));
+        if (!object.modelPath.empty() && !object.materialGiven) {
+            texturedModels.insert(object.modelPath);
         }
     }
 
-    // Group the transparent instances by primitive too, for the shadow pass.
-    std::map<uint32_t, std::vector<InstanceData>> transparentByPrimitive;
-    for (const TransparentInstance& instance : scene.transparentInstances) {
-        transparentByPrimitive[static_cast<uint32_t>(instance.primitive)].push_back(
-            instance.data);
+    auto modelFor = [&](const std::string& path) -> const LoadedModel& {
+        auto found = models.find(path);
+        if (found != models.end()) return found->second;
+
+        GltfModel   loadedModel = loadGltfFile(path, texturedModels.count(path) != 0);
+        LoadedModel loaded;
+
+        // A model's images, samplers and texture sets are indexed within the
+        // file; merging them into the scene's arrays shifts every index by
+        // where that file's block starts. Its own entry 0 - the untextured
+        // default - is the scene's entry 0 as well, so it is dropped rather
+        // than duplicated once per file.
+        const auto imageBase   = static_cast<int32_t>(scene.images.size());
+        const auto samplerBase = static_cast<uint32_t>(scene.samplers.size()) - 1u;
+        const auto setBase     = static_cast<uint32_t>(scene.textureSets.size()) - 1u;
+
+        scene.images.insert(scene.images.end(),
+                            std::make_move_iterator(loadedModel.images.begin()),
+                            std::make_move_iterator(loadedModel.images.end()));
+        scene.samplers.insert(scene.samplers.end(), loadedModel.samplers.begin() + 1,
+                              loadedModel.samplers.end());
+        for (size_t i = 1; i < loadedModel.textureSets.size(); ++i) {
+            MaterialTextures textures = loadedModel.textureSets[i];
+            for (TextureSlot& slot : textures.slots) {
+                if (!slot.present()) continue;
+                slot.image += imageBase;
+                // Sampler 0 is shared, so only the file's own samplers shift.
+                if (slot.sampler > 0) slot.sampler += samplerBase;
+            }
+            scene.textureSets.push_back(textures);
+        }
+
+        for (const GltfPart& part : loadedModel.parts) {
+            loaded.meshes.push_back(appendMesh(part.vertices, part.indices));
+            loaded.materials.push_back(part.material);
+            loaded.textureSets.push_back(part.textureSet == 0 ? 0u
+                                                              : part.textureSet + setBase);
+            loaded.nodes.push_back(part.node);
+            loaded.materialIndices.push_back(part.materialIndex);
+            loaded.materialNames.push_back(part.materialName);
+        }
+        if (loadedModel.hierarchy.animated()) {
+            loaded.hierarchy = static_cast<int32_t>(scene.hierarchies.size());
+            scene.animationDuration =
+                std::max(scene.animationDuration, loadedModel.hierarchy.duration);
+            scene.hierarchies.push_back(std::move(loadedModel.hierarchy));
+        }
+        return models.emplace(path, std::move(loaded)).first->second;
+    };
+
+    // What a single draw can cover: one mesh, one texture set. The second half
+    // is what the descriptor model forces - see DrawBatch - and in the common
+    // case it changes nothing, because everything untextured shares set 0.
+    using BatchKey = std::pair<MeshId, uint32_t>;
+
+    // Opaque instances are grouped so each group is one draw; transparent ones
+    // are held back to be depth-sorted every frame.
+    std::map<BatchKey, std::vector<InstanceData>> opaqueByMesh;
+    // Animated instances cannot know their final index until the groups are
+    // laid out, so record where they landed and fix the indices up afterwards.
+    struct PendingAnimated {
+        AnimatedInstance instance;
+        BatchKey         key{0, 0};
+        uint32_t         slot = 0;  // position within its batch group
+        bool             opaque = true;
+    };
+    std::vector<PendingAnimated> pending;
+
+    // The same trick for the picker: an instance's final index is not known
+    // until the groups are laid out, so record where it went and resolve after.
+    struct PendingPickable {
+        PickableInstance pickable;
+        BatchKey         key{0, 0};
+        uint32_t         slot   = 0;  // position within its opaque batch group
+        bool             opaque = true;
+    };
+    std::vector<PendingPickable> pendingPickables;
+
+    // One SceneMaterial, returned by index. Transparency is latched here and
+    // never recomputed: it is what decided which array the instances went into.
+    auto addMaterial = [&scene](std::string materialName, uint32_t textureSet,
+                                const Material& material) {
+        SceneMaterial entry;
+        entry.name        = std::move(materialName);
+        entry.textureSet  = textureSet;
+        entry.material    = material;
+        entry.transparent = material.isTransparent();
+        scene.materials.push_back(std::move(entry));
+        return static_cast<uint32_t>(scene.materials.size() - 1);
+    };
+
+    auto place = [&](MeshId mesh, uint32_t textureSet, const SceneObject& object,
+                     const Material& material, int32_t hierarchy, int32_t node,
+                     uint32_t objectIndex, uint32_t materialIndex) {
+        const BatchKey key{mesh, textureSet};
+        SceneObject resolved = object;
+        resolved.material    = material;
+        InstanceData data    = toInstance(resolved);
+
+        PendingPickable pick;
+        pick.pickable.mesh     = mesh;
+        pick.pickable.object   = objectIndex;
+        pick.pickable.material = materialIndex;
+        pick.key               = key;
+
+        const bool animated = hierarchy >= 0 && node >= 0;
+        if (material.isTransparent()) {
+            TransparentInstance instance;
+            instance.data       = data;
+            instance.mesh       = mesh;
+            instance.textureSet = textureSet;
+            instance.center     = glm::vec3(object.model[3]);
+            if (animated) {
+                PendingAnimated entry;
+                entry.instance.hierarchy        = static_cast<uint32_t>(hierarchy);
+                entry.instance.node             = static_cast<uint32_t>(node);
+                entry.instance.objectTransform  = object.model;
+                entry.instance.transparentIndex =
+                    static_cast<int32_t>(scene.transparentInstances.size());
+                entry.key    = key;
+                entry.opaque = false;
+                pending.push_back(entry);
+            }
+            pick.pickable.transparentIndex =
+                static_cast<int32_t>(scene.transparentInstances.size());
+            pick.opaque = false;
+            pendingPickables.push_back(pick);
+
+            scene.transparentInstances.push_back(instance);
+        } else {
+            if (animated) {
+                PendingAnimated entry;
+                entry.instance.hierarchy       = static_cast<uint32_t>(hierarchy);
+                entry.instance.node            = static_cast<uint32_t>(node);
+                entry.instance.objectTransform = object.model;
+                entry.key                      = key;
+                entry.slot   = static_cast<uint32_t>(opaqueByMesh[key].size());
+                entry.opaque = true;
+                pending.push_back(entry);
+            }
+            pick.slot   = static_cast<uint32_t>(opaqueByMesh[key].size());
+            pick.opaque = true;
+            pendingPickables.push_back(pick);
+
+            opaqueByMesh[key].push_back(data);
+        }
+    };
+
+    // The stem of a model path, for the picker to call the object something
+    // better than its full path: "assets/models/watch.glb" -> "watch".
+    auto modelStem = [](const std::string& path) {
+        const size_t slash = path.find_last_of("/\\");
+        const size_t start = slash == std::string::npos ? 0 : slash + 1;
+        const size_t dot   = path.find_last_of('.');
+        const size_t end   = (dot == std::string::npos || dot < start) ? path.size() : dot;
+        return path.substr(start, end - start);
+    };
+
+    for (const SceneObject& object : objects) {
+        const auto      objectIndex = static_cast<uint32_t>(scene.objects.size());
+        SceneObjectInfo info;
+
+        if (object.modelPath.empty()) {
+            info.name = primitiveName(object.primitive);
+            const uint32_t material =
+                addMaterial(object.materialName.empty() ? "material" : object.materialName, 0,
+                            object.material);
+            info.materials.push_back(material);
+            scene.objects.push_back(std::move(info));
+            place(meshIdFor(object.primitive), 0, object, object.material, -1, -1, objectIndex,
+                  material);
+            continue;
+        }
+        // One instance per part the model resolved to. They share a transform,
+        // so the model still behaves as a single placed object - an animated
+        // part just gets its node's motion on top of that shared placement.
+        const LoadedModel& loaded = modelFor(object.modelPath);
+        info.name                 = modelStem(object.modelPath);
+
+        // A material written in the scene file replaces the model's for every
+        // part - which has to include its maps, or a file asking for plain red
+        // glass would get the model's albedo painted over it. So the object has
+        // exactly one material, not one per part: listing the model's names
+        // here would offer several nodes all holding the override's values, and
+        // editing them apart would reach a state the scene file cannot express.
+        if (object.materialGiven) {
+            const uint32_t material =
+                addMaterial(object.materialName.empty() ? "material" : object.materialName, 0,
+                            object.material);
+            info.materials.push_back(material);
+            scene.objects.push_back(std::move(info));
+            for (size_t i = 0; i < loaded.meshes.size(); ++i) {
+                place(loaded.meshes[i], 0u, object, object.material, loaded.hierarchy,
+                      loaded.nodes[i], objectIndex, material);
+            }
+            continue;
+        }
+
+        // Otherwise group by the file's own materials rather than by part.
+        // The two differ: an animated node splits a material into its own part,
+        // so a watch with fourteen parts has twelve materials, and a list of
+        // parts would show the same material twice under one object.
+        std::map<int32_t, uint32_t> byGltfMaterial;
+        std::vector<uint32_t>       partMaterial(loaded.meshes.size(), 0);
+        for (size_t i = 0; i < loaded.meshes.size(); ++i) {
+            auto [slot, inserted] = byGltfMaterial.emplace(loaded.materialIndices[i], 0u);
+            if (inserted) {
+                slot->second =
+                    addMaterial(loaded.materialNames[i], loaded.textureSets[i],
+                                loaded.materials[i]);
+                info.materials.push_back(slot->second);
+            }
+            partMaterial[i] = slot->second;
+        }
+        scene.objects.push_back(std::move(info));
+
+        for (size_t i = 0; i < loaded.meshes.size(); ++i) {
+            place(loaded.meshes[i], loaded.textureSets[i], object, loaded.materials[i],
+                  loaded.hierarchy, loaded.nodes[i], objectIndex, partMaterial[i]);
+        }
     }
-    for (const auto& [primitiveIndex, instances] : transparentByPrimitive) {
+
+    // Group the transparent instances the same way for the shadow pass. It
+    // never samples a texture, but the key has to match the one the pending
+    // fix-up below looks instances up by.
+    std::map<BatchKey, std::vector<InstanceData>> transparentByMesh;
+    for (const TransparentInstance& instance : scene.transparentInstances) {
+        transparentByMesh[{instance.mesh, instance.textureSet}].push_back(instance.data);
+    }
+    for (const auto& [key, instances] : transparentByMesh) {
         DrawBatch batch;
-        batch.primitive     = static_cast<Primitive>(primitiveIndex);
+        batch.mesh          = key.first;
+        batch.textureSet    = key.second;
         batch.firstInstance = static_cast<uint32_t>(scene.transparentShadowInstances.size());
         batch.instanceCount = static_cast<uint32_t>(instances.size());
         scene.transparentShadowBatches.push_back(batch);
@@ -221,14 +562,70 @@ SceneData buildScene(std::string name, const std::vector<SceneObject>& objects) 
                                                 instances.begin(), instances.end());
     }
 
-    for (const auto& [primitiveIndex, instances] : opaqueByPrimitive) {
+    std::map<BatchKey, uint32_t> opaqueFirstInstance;
+    for (const auto& [key, instances] : opaqueByMesh) {
         DrawBatch batch;
-        batch.primitive     = static_cast<Primitive>(primitiveIndex);
+        batch.mesh          = key.first;
+        batch.textureSet    = key.second;
         batch.firstInstance = static_cast<uint32_t>(scene.opaqueInstances.size());
         batch.instanceCount = static_cast<uint32_t>(instances.size());
+        opaqueFirstInstance[key] = batch.firstInstance;
         scene.opaqueBatches.push_back(batch);
         scene.opaqueInstances.insert(scene.opaqueInstances.end(), instances.begin(),
                                      instances.end());
+    }
+
+    // Grouping moved everything, so resolve where each animated instance ended
+    // up. A transparent one also has a copy in the shadow pass's own array,
+    // which was built by grouping transparentInstances the same way.
+    std::map<BatchKey, uint32_t> shadowFirstInstance;
+    for (const DrawBatch& batch : scene.transparentShadowBatches) {
+        shadowFirstInstance[{batch.mesh, batch.textureSet}] = batch.firstInstance;
+    }
+    std::map<BatchKey, uint32_t> shadowSlot;
+    std::vector<int32_t>         shadowIndexOf(scene.transparentInstances.size(), -1);
+    for (size_t i = 0; i < scene.transparentInstances.size(); ++i) {
+        const BatchKey key{scene.transparentInstances[i].mesh,
+                           scene.transparentInstances[i].textureSet};
+        shadowIndexOf[i] =
+            static_cast<int32_t>(shadowFirstInstance[key] + shadowSlot[key]++);
+    }
+
+    for (PendingAnimated& entry : pending) {
+        if (entry.opaque) {
+            entry.instance.opaqueIndex =
+                static_cast<int32_t>(opaqueFirstInstance[entry.key] + entry.slot);
+        } else {
+            entry.instance.transparentShadowIndex =
+                shadowIndexOf[static_cast<size_t>(entry.instance.transparentIndex)];
+        }
+        scene.animatedInstances.push_back(entry.instance);
+    }
+
+    // The same fix-up for the picker, plus the write-back lists the material
+    // editor needs. shadowIndexOf above is computed for every transparent
+    // instance and was only being read for the animated ones; the rest of it is
+    // exactly what pairs a caster with its receiver, so it is used here rather
+    // than recomputed. Pushing both halves of that pair in one iteration is
+    // what guarantees transparentIndices[k] and transparentShadowIndices[k]
+    // always name the same surface - an edit that reached one and not the other
+    // would leave the shadow map disagreeing with the shader that divides it
+    // back out, and the surface would shade itself.
+    scene.pickables.reserve(pendingPickables.size());
+    for (PendingPickable& entry : pendingPickables) {
+        SceneMaterial& material = scene.materials[entry.pickable.material];
+        if (entry.opaque) {
+            entry.pickable.opaqueIndex =
+                static_cast<int32_t>(opaqueFirstInstance[entry.key] + entry.slot);
+            material.opaqueIndices.push_back(
+                static_cast<uint32_t>(entry.pickable.opaqueIndex));
+        } else {
+            const auto transparent = static_cast<size_t>(entry.pickable.transparentIndex);
+            material.transparentIndices.push_back(static_cast<uint32_t>(transparent));
+            material.transparentShadowIndices.push_back(
+                static_cast<uint32_t>(shadowIndexOf[transparent]));
+        }
+        scene.pickables.push_back(entry.pickable);
     }
 
     return scene;
@@ -284,6 +681,10 @@ std::vector<VkVertexInputAttributeDescription> allVertexAttributeDescriptions() 
                           static_cast<uint32_t>(offsetof(Vertex, position))});
     attributes.push_back({1, 0, VK_FORMAT_R32G32B32_SFLOAT,
                           static_cast<uint32_t>(offsetof(Vertex, normal))});
+    // Both texture coordinate sets, in one attribute: xy is TEXCOORD_0 and zw
+    // TEXCOORD_1. Only a pass that samples textures declares it.
+    attributes.push_back({9, 0, VK_FORMAT_R32G32B32A32_SFLOAT,
+                          static_cast<uint32_t>(offsetof(Vertex, uv))});
     // A column-major model matrix arrives as four consecutive float4s.
     pushModelMatrixAttributes(attributes);
     attributes.push_back({6, 1, VK_FORMAT_R32G32B32A32_SFLOAT,
