@@ -754,6 +754,42 @@ void App::drawSelectionUi() {
         ImGui::Text("%s #%d", object.name.c_str(), selectedObject_);
         ImGui::Separator();
 
+        // Above the materials, because it is what decides which materials the
+        // headings below are showing. The watch's four variants reach seventeen
+        // materials its primitives never name - without this they are loaded,
+        // batched and unreachable.
+        if (object.variantSet >= 0) {
+            const SceneVariantSet& variants =
+                scene.variantSets[static_cast<size_t>(object.variantSet)];
+            // Entry 0 is not one of the file's variants: glTF has no default
+            // variant, and what the primitives themselves assign is a real
+            // choice the dropdown has to offer back after a switch.
+            const char* current = variants.active == 0
+                                      ? "as authored"
+                                      : variants.names[variants.active - 1].c_str();
+            const auto options = static_cast<uint32_t>(variants.names.size() + 1);
+            // Applied after the combo closes rather than inside it: the call
+            // rewrites the material entries the loop below is about to read.
+            int32_t    chosen = -1;
+            ImGui::PushItemWidth(-1.0f);
+            if (ImGui::BeginCombo("##variant", current)) {
+                for (uint32_t option = 0; option < options; ++option) {
+                    const char* label =
+                        option == 0 ? "as authored" : variants.names[option - 1].c_str();
+                    if (ImGui::Selectable(label, option == variants.active)) {
+                        chosen = static_cast<int32_t>(option);
+                    }
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::PopItemWidth();
+            if (chosen >= 0) {
+                renderer_->selectVariant(static_cast<uint32_t>(object.variantSet),
+                                         static_cast<uint32_t>(chosen));
+            }
+            ImGui::Separator();
+        }
+
         for (const uint32_t materialIndex : object.materials) {
             const SceneMaterial& entry = scene.materials[materialIndex];
             // Twelve nodes on the watch share every widget label below.

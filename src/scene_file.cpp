@@ -167,7 +167,8 @@ void readObject(const json& value, const std::map<std::string, Material>& materi
     if (!value.is_object()) fail(where, "expected an object");
 
     checkKnownKeys(value,
-                   {"primitive", "model", "material", "position", "rotation", "scale", "grid"},
+                   {"primitive", "model", "material", "variant", "position", "rotation", "scale",
+                    "grid"},
                    where);
 
     SceneObject object;
@@ -183,6 +184,20 @@ void readObject(const json& value, const std::map<std::string, Material>& materi
     }
     object.materialGiven = value.contains("material");
     object.material      = resolveMaterial(value, materials, where, object.materialName);
+    // A KHR_materials_variants name from the model. Only models have variants,
+    // and a material written here replaces every one of them, so saying both is
+    // a contradiction rather than a precedence question. Whether the model
+    // declares the name is the loader's to answer - this file has not opened it.
+    const auto variantNode = value.find("variant");
+    if (variantNode != value.end()) {
+        if (!variantNode->is_string()) fail(where + ".variant", "expected a variant name");
+        if (object.modelPath.empty()) fail(where + ".variant", "only a model has variants");
+        if (object.materialGiven) {
+            fail(where + ".variant", "'material' replaces the model's materials, so it "
+                                     "cannot be combined with 'variant'");
+        }
+        object.variant = variantNode->get<std::string>();
+    }
     object.grid      = optionalBool(value, "grid", false, where);
     object.model     = composeTransform(optionalVec3(value, "position", glm::vec3(0.0f), where),
                                         optionalVec3(value, "rotation", glm::vec3(0.0f), where),

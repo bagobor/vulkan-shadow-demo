@@ -433,10 +433,54 @@ GltfModel loadGltfFile(const std::string& path, bool withTextures) {
         return index;
     };
 
+    // ------------------------------------------------------------- variants
+    // KHR_materials_variants: the file's named alternatives, and per primitive
+    // which material each one swaps in. An unnamed variant is not possible -
+    // cgltf_validate rejects a file whose variant has no name - so the names
+    // below are always something the UI can print.
+    for (cgltf_size v = 0; v < data->variants_count; ++v) {
+        model.variants.emplace_back(data->variants[v].name);
+    }
+
+    // What one primitive is made of, per variant, in the layout GltfPart wants:
+    // entry 0 is the primitive's own material and 1 + v is variant v, repeating
+    // entry 0 wherever the primitive maps nothing. Materials are compared by
+    // pointer, so this doubles as the merge key below - two primitives share a
+    // part only if they agree in *every* variant, not just in the one showing.
+    auto assignmentOf = [&](const cgltf_primitive& primitive) {
+        std::vector<const cgltf_material*> assignment(1 + data->variants_count,
+                                                      primitive.material);
+        for (cgltf_size m = 0; m < primitive.mappings_count; ++m) {
+            // cgltf_validate has already refused a mapping naming a variant the
+            // file does not declare, so this index is in range.
+            assignment[1 + primitive.mappings[m].variant] = primitive.mappings[m].material;
+        }
+        return assignment;
+    };
+
+    auto partMaterialFrom = [&](const cgltf_material* source) {
+        GltfPartMaterial entry;
+        entry.material   = materialFrom(source);
+        entry.textureSet = textureSetFor(source);
+        if (source != nullptr) {
+            entry.index = static_cast<int32_t>(source - data->materials);
+            entry.name  = source->name != nullptr
+                              ? source->name
+                              : "material " + std::to_string(entry.index);
+        } else {
+            // glTF's default material. It has no entry to be named after, and
+            // every primitive without a material shares it.
+            entry.name = "default";
+        }
+        return entry;
+    };
+
     // ---------------------------------------------------------------- meshes
     // Static geometry merges by material; animated geometry cannot, so it keys
-    // on the node as well.
-    std::map<std::pair<int32_t, const cgltf_material*>, size_t> byKey;
+    // on the node as well. "By material" means by the whole per-variant
+    // assignment: merging two primitives that agree today and disagree under
+    // "Khronos Red" would make that variant unrepresentable.
+    std::map<std::pair<int32_t, std::vector<const cgltf_material*>>, size_t> byKey;
     uint32_t skipped     = 0;
     uint32_t morphMeshes = 0;
 
@@ -489,24 +533,15 @@ GltfModel loadGltfFile(const std::string& path, bool withTextures) {
                 continue;
             }
 
-            const std::pair<int32_t, const cgltf_material*> key{
-                animated ? static_cast<int32_t>(n) : -1, primitive.material};
+            std::pair<int32_t, std::vector<const cgltf_material*>> key{
+                animated ? static_cast<int32_t>(n) : -1, assignmentOf(primitive)};
             auto [slot, inserted] = byKey.emplace(key, model.parts.size());
             if (inserted) {
                 GltfPart part;
-                part.material   = materialFrom(primitive.material);
-                part.textureSet = textureSetFor(primitive.material);
-                part.node       = key.first;
-                if (primitive.material != nullptr) {
-                    part.materialIndex =
-                        static_cast<int32_t>(primitive.material - data->materials);
-                    part.materialName = primitive.material->name != nullptr
-                                            ? primitive.material->name
-                                            : "material " + std::to_string(part.materialIndex);
-                } else {
-                    // glTF's default material. It has no entry to be named
-                    // after, and every primitive without a material shares it.
-                    part.materialName = "default";
+                part.node = key.first;
+                part.materials.reserve(key.second.size());
+                for (const cgltf_material* source : key.second) {
+                    part.materials.push_back(partMaterialFrom(source));
                 }
                 model.parts.push_back(std::move(part));
             }

@@ -5,8 +5,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iostream>
 #include <iterator>
 #include <map>
+#include <numeric>
 #include <set>
 #include <string>
 #include <utility>
@@ -239,6 +241,119 @@ bool applySceneAnimation(SceneData& scene, float time) {
     return true;
 }
 
+bool publishFrameInstances(SceneData& scene, float time, const glm::vec3& cameraPos,
+                           std::vector<uint32_t>& order,
+                           const FrameInstanceTargets& targets, bool uploadStatic) {
+    // First, and before any of the copies below read a matrix out of the scene.
+    // Two of them read the same surfaces twice and have to agree on the pose;
+    // the header says what goes wrong when they do not.
+    const bool moved = applySceneAnimation(scene, time);
+
+    // Transparent surfaces are blended, so they must be drawn back to front.
+    // The key is the placement's centre, which no animation moves, so the order
+    // itself would not care where this sits. The instance data copied under it
+    // does.
+    //
+    // Two known limits of that key, both pre-existing and neither this
+    // function's to fix. It is `object.model[3]` alone, so every part of one
+    // placed model shares it and the comparator is false both ways - the jade
+    // monument in models.json is a live tie today, ordered by luck of build
+    // order. And it is set once, so an animated transparent part keeps sorting
+    // by where it was authored however far it travels. Neither is blocked on
+    // missing data - `meshBounds` already holds an AABB per part and
+    // `TransparentInstance::mesh` indexes it, so a centre could be computed per
+    // instance per frame - they are open because doing it would cost a
+    // transform of every transparent part every frame.
+    order.resize(scene.transparentInstances.size());
+    if (!order.empty()) {
+        std::iota(order.begin(), order.end(), 0u);
+        std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
+            const glm::vec3 da = scene.transparentInstances[a].center - cameraPos;
+            const glm::vec3 db = scene.transparentInstances[b].center - cameraPos;
+            return glm::dot(da, da) > glm::dot(db, db);  // farthest first
+        });
+        if (targets.transparent) {
+            for (size_t slot = 0; slot < order.size(); ++slot) {
+                targets.transparent[slot] = scene.transparentInstances[order[slot]].data;
+            }
+        }
+    }
+
+    // The transparent array above is rewritten every frame regardless, so this
+    // only has to re-upload the two that would otherwise be static.
+    if (moved || uploadStatic) {
+        if (targets.opaque && !scene.opaqueInstances.empty()) {
+            std::memcpy(targets.opaque, scene.opaqueInstances.data(),
+                        sizeof(InstanceData) * scene.opaqueInstances.size());
+        }
+        if (targets.transparentShadow && !scene.transparentShadowInstances.empty()) {
+            std::memcpy(targets.transparentShadow, scene.transparentShadowInstances.data(),
+                        sizeof(InstanceData) * scene.transparentShadowInstances.size());
+        }
+    }
+    return moved;
+}
+
+bool SceneData::hasFrostedSurface() const {
+    // What is showing, first: a scene with no variants at all answers here.
+    for (const SceneMaterial& material : materials) {
+        if (material.material.isBlurred()) return true;
+    }
+    // Then everything a switch could put on screen. The refraction pass and its
+    // frosted-caster shadow pass are built once, so a variant reached later has
+    // to have been counted now - otherwise selecting it would need the renderer
+    // rebuilt, and the switch stops being a per-frame operation.
+    for (const SceneVariantSet& set : variantSets) {
+        for (const SceneVariantSlot& slot : set.slots) {
+            for (const SceneVariantMaterial& option : slot.options) {
+                if (option.material.isBlurred()) return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool applySceneVariant(SceneData& scene, uint32_t set, uint32_t variant) {
+    if (set >= scene.variantSets.size()) return false;
+    SceneVariantSet& variants = scene.variantSets[set];
+    if (variant >= variants.names.size() + 1 || variant == variants.active) return false;
+    variants.active = variant;
+
+    for (const SceneVariantSlot& slot : variants.slots) {
+        const SceneVariantMaterial& wear = slot.options[variant];
+        SceneMaterial&              entry = scene.materials[slot.material];
+        entry.name       = wear.name;
+        entry.textureSet = wear.textureSet;
+        entry.material   = wear.material;
+        // transparent is not touched: it was latched over every variant of this
+        // slot at build, and it is what decides which array these instances are
+        // in. A switch that changed it would have to move them.
+
+        // The values, everywhere this slot's material was flattened to. Exactly
+        // the write-back the material editor does - a variant switch is a bulk
+        // edit of the same three lists, which is why it needs no path of its own
+        // through the instance buffers.
+        for (const uint32_t index : entry.opaqueIndices) {
+            applyMaterialToInstance(entry.material, scene.opaqueInstances[index]);
+        }
+        for (const uint32_t index : entry.transparentIndices) {
+            applyMaterialToInstance(entry.material, scene.transparentInstances[index].data);
+            scene.transparentInstances[index].textureSet = wear.textureSet;
+        }
+        for (const uint32_t index : entry.transparentShadowIndices) {
+            applyMaterialToInstance(entry.material, scene.transparentShadowInstances[index]);
+        }
+
+        // And the maps, which an edit never changes and a variant always can.
+        // An opaque instance carries no texture set of its own - its batch does,
+        // and the batch is re-recorded from this every frame.
+        for (const uint32_t index : slot.opaqueBatches) {
+            scene.opaqueBatches[index].textureSet = wear.textureSet;
+        }
+    }
+    return true;
+}
+
 SceneData buildScene(std::string name, const std::vector<SceneObject>& objects) {
     SceneData scene;
     scene.name = std::move(name);
@@ -297,16 +412,19 @@ SceneData buildScene(std::string name, const std::vector<SceneObject>& objects) 
     // per node so their transforms stay separable.
     struct LoadedModel {
         std::vector<MeshId>   meshes;
-        std::vector<Material> materials;
-        std::vector<uint32_t> textureSets;  // already scene-global indices
         std::vector<int32_t>  nodes;        // -1 for a static, pre-baked part
         int32_t               hierarchy = -1;  // index into scene.hierarchies
-        // Which glTF material each part came from, and what that material is
-        // called. Parts are split per animated node, so two parts can share a
-        // material index - which is exactly what puts them back under one entry
-        // in the picker's list.
-        std::vector<int32_t>     materialIndices;
-        std::vector<std::string> materialNames;
+        // What each part is made of, per KHR_materials_variants variant, with
+        // texture-set indices already shifted into the scene's own arrays.
+        // Entry 0 of the inner vector is the file's own assignment; a file
+        // declaring no variants gives every part exactly that one entry. The
+        // glTF material index inside each entry is what puts parts back under
+        // one heading in the picker's list - parts are split per animated node,
+        // so two of them can wear the same material.
+        std::vector<std::vector<GltfPartMaterial>> materials;
+        // The file's variant names, in its own order; empty for a file that
+        // declares none.
+        std::vector<std::string>                   variants;
     };
     std::map<std::string, LoadedModel> models;
 
@@ -354,14 +472,17 @@ SceneData buildScene(std::string name, const std::vector<SceneObject>& objects) 
             scene.textureSets.push_back(textures);
         }
 
+        loaded.variants = std::move(loadedModel.variants);
         for (const GltfPart& part : loadedModel.parts) {
             loaded.meshes.push_back(appendMesh(part.vertices, part.indices));
-            loaded.materials.push_back(part.material);
-            loaded.textureSets.push_back(part.textureSet == 0 ? 0u
-                                                              : part.textureSet + setBase);
             loaded.nodes.push_back(part.node);
-            loaded.materialIndices.push_back(part.materialIndex);
-            loaded.materialNames.push_back(part.materialName);
+            std::vector<GltfPartMaterial> materials = part.materials;
+            for (GltfPartMaterial& entry : materials) {
+                // Set 0 is the scene's untextured default as well as the file's,
+                // so it is the one index that does not shift.
+                if (entry.textureSet != 0) entry.textureSet += setBase;
+            }
+            loaded.materials.push_back(std::move(materials));
         }
         if (loadedModel.hierarchy.animated()) {
             loaded.hierarchy = static_cast<int32_t>(scene.hierarchies.size());
@@ -372,10 +493,29 @@ SceneData buildScene(std::string name, const std::vector<SceneObject>& objects) 
         return models.emplace(path, std::move(loaded)).first->second;
     };
 
-    // What a single draw can cover: one mesh, one texture set. The second half
-    // is what the descriptor model forces - see DrawBatch - and in the common
-    // case it changes nothing, because everything untextured shares set 0.
-    using BatchKey = std::pair<MeshId, uint32_t>;
+    // What a single draw can cover: one mesh, one texture set - and, for a
+    // model that can switch materials, which placement's switch owns it. The
+    // texture set is what the descriptor model forces (see DrawBatch) and in
+    // the common case it changes nothing, because everything untextured shares
+    // set 0. The scope is what keeps two copies of one model apart when they
+    // can be put on different variants: a batch binds one descriptor set for
+    // every instance in it, so instances that will not switch together must not
+    // share one. It stays 0 for everything a switch cannot re-point - every
+    // object in every shipped scene but the watch, and within the watch every
+    // part the file assigns one material in all four variants, which is half of
+    // them. Those keep batching across placements, as they did before variants
+    // existed; only what can actually change pays for the split.
+    struct BatchKey {
+        MeshId   mesh         = 0;
+        uint32_t textureSet   = 0;
+        uint32_t variantScope = 0;
+
+        bool operator<(const BatchKey& other) const {
+            if (mesh != other.mesh) return mesh < other.mesh;
+            if (textureSet != other.textureSet) return textureSet < other.textureSet;
+            return variantScope < other.variantScope;
+        }
+    };
 
     // Opaque instances are grouped so each group is one draw; transparent ones
     // are held back to be depth-sorted every frame.
@@ -384,7 +524,7 @@ SceneData buildScene(std::string name, const std::vector<SceneObject>& objects) 
     // laid out, so record where they landed and fix the indices up afterwards.
     struct PendingAnimated {
         AnimatedInstance instance;
-        BatchKey         key{0, 0};
+        BatchKey         key;
         uint32_t         slot = 0;  // position within its batch group
         bool             opaque = true;
     };
@@ -394,29 +534,61 @@ SceneData buildScene(std::string name, const std::vector<SceneObject>& objects) 
     // until the groups are laid out, so record where it went and resolve after.
     struct PendingPickable {
         PickableInstance pickable;
-        BatchKey         key{0, 0};
+        BatchKey         key;
         uint32_t         slot   = 0;  // position within its opaque batch group
         bool             opaque = true;
     };
     std::vector<PendingPickable> pendingPickables;
 
+    // And once more for the variant slots, which need batch indices rather than
+    // instance indices: a switch re-points the descriptor set a batch binds.
+    struct PendingVariantBatch {
+        BatchKey key;
+        uint32_t set  = 0;  // index into SceneData::variantSets
+        uint32_t slot = 0;  // index into that set's slots
+    };
+    std::vector<PendingVariantBatch> pendingVariantBatches;
+
+    // Which option a placement starts on: 0 is the file's own assignment, and
+    // 1 + v is the file's variant v. A name the file cannot honour is worth
+    // saying out loud - it is a typo in a scene file, and silently rendering
+    // the default is exactly how one survives. Both ways of being wrong are
+    // reported, because a file that declares no variants at all is the easier
+    // mistake to make: the scene file cannot see inside it.
+    auto activeVariant = [](const SceneObject& object, const std::vector<std::string>& names) {
+        if (object.variant.empty()) return 0u;
+        for (size_t v = 0; v < names.size(); ++v) {
+            if (names[v] == object.variant) return static_cast<uint32_t>(v + 1);
+        }
+        std::cerr << "scene: model " << object.modelPath
+                  << (names.empty() ? " declares no material variants"
+                                    : " has no variant of that name")
+                  << ", so \"" << object.variant
+                  << "\" was ignored and it renders as authored\n";
+        return 0u;
+    };
+
     // One SceneMaterial, returned by index. Transparency is latched here and
     // never recomputed: it is what decided which array the instances went into.
+    // A variant slot latches the whole slot's answer, which is why this takes
+    // the flag rather than reading it off the material it is given - the
+    // material showing today may be the opaque one of four.
     auto addMaterial = [&scene](std::string materialName, uint32_t textureSet,
-                                const Material& material) {
+                                const Material& material, bool transparent) {
         SceneMaterial entry;
         entry.name        = std::move(materialName);
         entry.textureSet  = textureSet;
         entry.material    = material;
-        entry.transparent = material.isTransparent();
+        entry.transparent = transparent;
         scene.materials.push_back(std::move(entry));
         return static_cast<uint32_t>(scene.materials.size() - 1);
     };
 
     auto place = [&](MeshId mesh, uint32_t textureSet, const SceneObject& object,
                      const Material& material, int32_t hierarchy, int32_t node,
-                     uint32_t objectIndex, uint32_t materialIndex) {
-        const BatchKey key{mesh, textureSet};
+                     uint32_t objectIndex, uint32_t materialIndex,
+                     uint32_t variantScope = 0) {
+        const BatchKey key{mesh, textureSet, variantScope};
         SceneObject resolved = object;
         resolved.material    = material;
         InstanceData data    = toInstance(resolved);
@@ -427,8 +599,11 @@ SceneData buildScene(std::string name, const std::vector<SceneObject>& objects) 
         pick.pickable.material = materialIndex;
         pick.key               = key;
 
+        // The material entry decides the array, not the material value: for a
+        // variant slot the two differ, and an instance that changed arrays on a
+        // switch would need every index list in the scene rebuilt around it.
         const bool animated = hierarchy >= 0 && node >= 0;
-        if (material.isTransparent()) {
+        if (scene.materials[materialIndex].transparent) {
             TransparentInstance instance;
             instance.data       = data;
             instance.mesh       = mesh;
@@ -488,7 +663,7 @@ SceneData buildScene(std::string name, const std::vector<SceneObject>& objects) 
             info.name = primitiveName(object.primitive);
             const uint32_t material =
                 addMaterial(object.materialName.empty() ? "material" : object.materialName, 0,
-                            object.material);
+                            object.material, object.material.isTransparent());
             info.materials.push_back(material);
             scene.objects.push_back(std::move(info));
             place(meshIdFor(object.primitive), 0, object, object.material, -1, -1, objectIndex,
@@ -510,7 +685,7 @@ SceneData buildScene(std::string name, const std::vector<SceneObject>& objects) 
         if (object.materialGiven) {
             const uint32_t material =
                 addMaterial(object.materialName.empty() ? "material" : object.materialName, 0,
-                            object.material);
+                            object.material, object.material.isTransparent());
             info.materials.push_back(material);
             scene.objects.push_back(std::move(info));
             for (size_t i = 0; i < loaded.meshes.size(); ++i) {
@@ -524,24 +699,106 @@ SceneData buildScene(std::string name, const std::vector<SceneObject>& objects) 
         // The two differ: an animated node splits a material into its own part,
         // so a watch with fourteen parts has twelve materials, and a list of
         // parts would show the same material twice under one object.
-        std::map<int32_t, uint32_t> byGltfMaterial;
-        std::vector<uint32_t>       partMaterial(loaded.meshes.size(), 0);
+        //
+        // The grouping key is a part's whole assignment - which material it
+        // wears in every variant - and not just the one showing. Two parts that
+        // agree today and disagree under "Khronos Red" have to be two headings,
+        // or one entry would stand for two different materials the moment
+        // anything switched.
+        const bool hasVariants     = !loaded.variants.empty();
+        const auto variantSetIndex = static_cast<uint32_t>(scene.variantSets.size());
+        // 0 is reserved for everything a switch cannot re-point, so a scope is
+        // one more than the set it belongs to. This is the scope this
+        // placement's switchable headings take; the rest keep 0.
+        const uint32_t variantScope = hasVariants ? variantSetIndex + 1u : 0u;
+        // Asked unconditionally: a model with no variants at all still has to
+        // answer for a scene file that named one.
+        const uint32_t active       = activeVariant(object, loaded.variants);
+
+        SceneVariantSet variantSet;
+        variantSet.object = objectIndex;
+        variantSet.names  = loaded.variants;
+        variantSet.active = active;
+        if (hasVariants) info.variantSet = static_cast<int32_t>(variantSetIndex);
+
+        std::map<std::vector<int32_t>, uint32_t> byAssignment;
+        // Parallel to the parts: which heading each one ended up under, as an
+        // index into this object's own material list - which is also the index
+        // of its variant slot, because the two are filled together.
+        std::vector<uint32_t> partHeading(loaded.meshes.size(), 0);
+        // Parallel to that material list: the batch scope each heading draws
+        // under. Only a heading a switch can actually re-point needs one.
+        std::vector<uint32_t> headingScope;
         for (size_t i = 0; i < loaded.meshes.size(); ++i) {
-            auto [slot, inserted] = byGltfMaterial.emplace(loaded.materialIndices[i], 0u);
+            const std::vector<GltfPartMaterial>& options = loaded.materials[i];
+
+            std::vector<int32_t> assignment;
+            assignment.reserve(options.size());
+            for (const GltfPartMaterial& option : options) assignment.push_back(option.index);
+
+            // Whether any variant actually changes this heading's material. A
+            // file naming one material for a part in every variant is the
+            // common case - six of the watch's twelve headings - and those can
+            // keep scope 0 and go on sharing a draw between placements, because
+            // no switch will ever re-point the batch they land in.
+            const bool switches =
+                hasVariants && std::any_of(assignment.begin(), assignment.end(),
+                                           [&](int32_t index) { return index != assignment[0]; });
+
+            auto [slot, inserted] =
+                byAssignment.emplace(std::move(assignment),
+                                     static_cast<uint32_t>(info.materials.size()));
             if (inserted) {
-                slot->second =
-                    addMaterial(loaded.materialNames[i], loaded.textureSets[i],
-                                loaded.materials[i]);
-                info.materials.push_back(slot->second);
+                const GltfPartMaterial& wear = options[active];
+                // Transparent if any variant of this heading is: the arrays an
+                // instance lives in are fixed at build, so they have to hold
+                // for every variant it can be switched to. An opaque variant
+                // then draws through the blend path at alpha 1, which composites
+                // the same but neither writes depth nor occludes.
+                const bool transparent =
+                    std::any_of(options.begin(), options.end(),
+                                [](const GltfPartMaterial& option) {
+                                    return option.material.isTransparent();
+                                });
+                const uint32_t material =
+                    addMaterial(wear.name, wear.textureSet, wear.material, transparent);
+                info.materials.push_back(material);
+                headingScope.push_back(switches ? variantScope : 0u);
+
+                if (hasVariants) {
+                    SceneVariantSlot entry;
+                    entry.material = material;
+                    entry.options.reserve(options.size());
+                    for (const GltfPartMaterial& option : options) {
+                        entry.options.push_back(
+                            SceneVariantMaterial{option.name, option.textureSet, option.material});
+                    }
+                    variantSet.slots.push_back(std::move(entry));
+                }
             }
-            partMaterial[i] = slot->second;
+            partHeading[i] = slot->second;
         }
         scene.objects.push_back(std::move(info));
 
         for (size_t i = 0; i < loaded.meshes.size(); ++i) {
-            place(loaded.meshes[i], loaded.textureSets[i], object, loaded.materials[i],
-                  loaded.hierarchy, loaded.nodes[i], objectIndex, partMaterial[i]);
+            const GltfPartMaterial& wear = loaded.materials[i][active];
+            const uint32_t material = scene.objects[objectIndex].materials[partHeading[i]];
+            const uint32_t scope    = headingScope[partHeading[i]];
+            place(loaded.meshes[i], wear.textureSet, object, wear.material, loaded.hierarchy,
+                  loaded.nodes[i], objectIndex, material, scope);
+            // Where this part's instance went, so the switch can re-point the
+            // descriptor set that batch binds. Resolved to a batch index once
+            // the batches are laid out, like the animated and picker fix-ups.
+            // A scope of 0 is a heading no variant changes, so there is nothing
+            // to re-point and nothing to register - which is also what makes it
+            // safe for that batch to hold another placement's instances.
+            if (scope != 0 && !scene.materials[material].transparent) {
+                pendingVariantBatches.push_back(
+                    PendingVariantBatch{BatchKey{loaded.meshes[i], wear.textureSet, scope},
+                                        variantSetIndex, partHeading[i]});
+            }
         }
+        if (hasVariants) scene.variantSets.push_back(std::move(variantSet));
     }
 
     // Group the transparent instances the same way for the shadow pass. It
@@ -553,8 +810,8 @@ SceneData buildScene(std::string name, const std::vector<SceneObject>& objects) 
     }
     for (const auto& [key, instances] : transparentByMesh) {
         DrawBatch batch;
-        batch.mesh          = key.first;
-        batch.textureSet    = key.second;
+        batch.mesh          = key.mesh;
+        batch.textureSet    = key.textureSet;
         batch.firstInstance = static_cast<uint32_t>(scene.transparentShadowInstances.size());
         batch.instanceCount = static_cast<uint32_t>(instances.size());
         scene.transparentShadowBatches.push_back(batch);
@@ -563,16 +820,30 @@ SceneData buildScene(std::string name, const std::vector<SceneObject>& objects) 
     }
 
     std::map<BatchKey, uint32_t> opaqueFirstInstance;
+    std::map<BatchKey, uint32_t> opaqueBatchIndex;
     for (const auto& [key, instances] : opaqueByMesh) {
         DrawBatch batch;
-        batch.mesh          = key.first;
-        batch.textureSet    = key.second;
+        batch.mesh          = key.mesh;
+        batch.textureSet    = key.textureSet;
         batch.firstInstance = static_cast<uint32_t>(scene.opaqueInstances.size());
         batch.instanceCount = static_cast<uint32_t>(instances.size());
         opaqueFirstInstance[key] = batch.firstInstance;
+        opaqueBatchIndex[key]    = static_cast<uint32_t>(scene.opaqueBatches.size());
         scene.opaqueBatches.push_back(batch);
         scene.opaqueInstances.insert(scene.opaqueInstances.end(), instances.begin(),
                                      instances.end());
+    }
+
+    // Now that the batches exist, tell each variant slot which ones draw it.
+    // Several parts of a slot can land in one batch and one part's batch can be
+    // named by several parts, so this deduplicates rather than appending.
+    for (const PendingVariantBatch& entry : pendingVariantBatches) {
+        std::vector<uint32_t>& batches =
+            scene.variantSets[entry.set].slots[entry.slot].opaqueBatches;
+        const uint32_t index = opaqueBatchIndex[entry.key];
+        if (std::find(batches.begin(), batches.end(), index) == batches.end()) {
+            batches.push_back(index);
+        }
     }
 
     // Grouping moved everything, so resolve where each animated instance ended

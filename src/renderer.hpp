@@ -182,6 +182,13 @@ public:
     // does not shadow itself. Transparency is ignored - it decided the layout.
     void editMaterial(uint32_t materialIndex, const Material& value);
 
+    // Puts one KHR_materials_variants set on one of its variants. Reaches the
+    // same instance bytes editMaterial does, and additionally re-points the
+    // descriptor set its opaque batches bind - a variant swaps maps, not just
+    // values. Nothing is rebuilt: the batches are walked at record time every
+    // frame, so the next frame draws the new materials.
+    void selectVariant(uint32_t variantSet, uint32_t variant);
+
     // Marks the two otherwise-static instance buffers for re-upload on every
     // frame in flight. A flag per frame rather than a countdown: drawFrame()
     // returns early on an out-of-date swapchain before updateUniforms() and

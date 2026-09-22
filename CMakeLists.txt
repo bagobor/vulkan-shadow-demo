@@ -86,12 +86,15 @@ file(COPY "${stb_image_header_SOURCE_DIR}/stb_image.h" DESTINATION "${STB_INCLUD
 add_library(stb_image INTERFACE)
 target_include_directories(stb_image INTERFACE "${STB_INCLUDE_DIR}")
 
-# The two Khronos sample models the texture path is written against. Off by
-# default, because they are 11 MB of third-party CC-BY assets and every scene
-# committed here runs without them; turned on, they land beside the committed
-# model, which is where assets/scenes/textured.json looks for them.
+# The Khronos sample models the texture and variant paths are written against.
+# Off by default, because they are 11 MB of third-party CC-BY assets; turned on,
+# they land beside the committed model, which is where assets/scenes/textured.json
+# and assets/scenes/variants.json look for them. Those two scenes are the only
+# ones that need this - every other scene committed here runs without it - and
+# both exit with a "no such file" on the placement if it is off.
 option(VSD_SAMPLE_MODELS
-       "Download the Khronos sample models the 'textured' scene places" OFF)
+       "Download the Khronos sample models the 'textured' and 'variants' scenes place"
+       OFF)
 if(VSD_SAMPLE_MODELS)
     # Pinned to a commit rather than to main. An asset repository publishes no
     # releases, and a hash pinned to a moving branch verifies nothing: it would
@@ -300,3 +303,45 @@ if(NOT MSVC)
         -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
 endif()
 add_test(NAME dof_lens COMMAND dof_lens_check)
+
+# CPU checks of the material-variant switch. Needs the scene and loader layers,
+# which between them want cgltf and stb_image, but no device: buildScene() and
+# applySceneVariant() are pure CPU, which is what makes them testable at all.
+add_executable(variant_check tests/variant_check.cpp src/scene.cpp src/gltf_loader.cpp
+               src/gltf_animation.cpp src/texture_loader.cpp)
+target_include_directories(variant_check PRIVATE src)
+target_link_libraries(variant_check PRIVATE Vulkan::Vulkan glm::glm cgltf stb_image)
+if(NOT MSVC)
+    target_compile_options(variant_check PRIVATE
+        -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+endif()
+# The model half of the test needs the optional sample download. Without it the
+# binary exits 77 and ctest reports the test SKIPPED rather than Passed - which
+# matters more than it looks: buildScene() is reached only through that half, so
+# on a default clone a plain green tick here would claim coverage of the variant
+# tables and the batch scope that nothing actually ran.
+add_test(NAME variants COMMAND variant_check
+         "${CMAKE_CURRENT_SOURCE_DIR}/assets/models/gltf/ChronographWatch.glb")
+set_tests_properties(variants PROPERTIES SKIP_RETURN_CODE 77)
+
+# CPU checks of the shadow self-transmittance invariant across a frame. The
+# scene layer keeps a transparent instance and its shadow-pass twin in step;
+# what can still skew them is the order one frame reads the two arrays back in,
+# and publishFrameInstances() is that order with no device attached - it takes
+# raw InstanceData* destinations, which are the renderer's mapped buffers in the
+# demo and plain vectors here. Same sources as variant_check, same optional
+# model half.
+add_executable(shadow_twin_check tests/shadow_twin_check.cpp src/scene.cpp
+               src/gltf_loader.cpp src/gltf_animation.cpp src/texture_loader.cpp)
+target_include_directories(shadow_twin_check PRIVATE src)
+target_link_libraries(shadow_twin_check PRIVATE Vulkan::Vulkan glm::glm cgltf stb_image)
+if(NOT MSVC)
+    target_compile_options(shadow_twin_check PRIVATE
+        -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+endif()
+# Same optional half, same 77. The hand-built vehicle carries the invariant on
+# every machine, so this one still checks something real without the download -
+# but it never reaches buildScene either, so the run is reported as skipped.
+add_test(NAME shadow_twins COMMAND shadow_twin_check
+         "${CMAKE_CURRENT_SOURCE_DIR}/assets/models/gltf/ChronographWatch.glb")
+set_tests_properties(shadow_twins PROPERTIES SKIP_RETURN_CODE 77)

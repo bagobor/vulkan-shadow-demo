@@ -9,7 +9,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
-#include <numeric>
 #include <iostream>
 #include <map>
 
@@ -429,12 +428,8 @@ void Renderer::pickFormats() {
         config_.frostTexelRadius = minFrostRadius;
     }
 
-    useScatter_ = useTransmittance_ && config_.shadowSoftening &&
-                  std::any_of(scene_.transparentInstances.begin(),
-                              scene_.transparentInstances.end(),
-                              [](const TransparentInstance& instance) {
-                                  return instance.data.blur > 0.0f;
-                              });
+    useScatter_ =
+        useTransmittance_ && config_.shadowSoftening && scene_.hasFrostedSurface();
     if (useScatter_ &&
         !shaders_->hasTechnique(useMultiview_ ? kShadowXmitFrostMultiviewTechnique
                                               : kShadowXmitFrostTechnique,
@@ -467,13 +462,10 @@ void Renderer::pickFormats() {
 
     // Refraction needs the opaque colour as a texture, which means splitting
     // the scene pass in two so the transparent half can sample the first half's
-    // output. Only worth it when something is actually frosted.
-    useRefraction_ = config_.refraction &&
-                     std::any_of(scene_.transparentInstances.begin(),
-                                 scene_.transparentInstances.end(),
-                                 [](const TransparentInstance& instance) {
-                                     return instance.data.blur > 0.0f;
-                                 });
+    // output. Only worth it when something is actually frosted - including a
+    // variant nothing has selected yet, because this decision is made once and
+    // selecting one later must not need the renderer rebuilt.
+    useRefraction_ = config_.refraction && scene_.hasFrostedSurface();
     if (useRefraction_ && !shaders_->hasTechnique(kRefractTechnique, kGraphicsStages)) {
         std::cerr << "note: shader module has no refraction technique, frosted objects "
                      "will be seen through sharply\n";
@@ -2117,6 +2109,11 @@ void Renderer::editMaterial(uint32_t materialIndex, const Material& value) {
     markInstancesDirty();
 }
 
+void Renderer::selectVariant(uint32_t variantSet, uint32_t variant) {
+    if (!applySceneVariant(scene_, variantSet, variant)) return;
+    markInstancesDirty();
+}
+
 void Renderer::markInstancesDirty() {
     // Every frame in flight, because each has its own copy and clears its own
     // flag when it uploads.
@@ -2675,46 +2672,29 @@ void Renderer::updateUniforms(FrameResources& frame, const FrameContext& frameCo
     }
     std::memcpy(frame.shadowUniforms.mapped, &shadowUniforms, sizeof(shadowUniforms));
 
-    // Transparent surfaces are blended, so they must be drawn back to front.
-    if (!scene_.transparentInstances.empty()) {
-        std::iota(transparentOrder_.begin(), transparentOrder_.end(), 0u);
-        const glm::vec3 eye = frameContext.cameraPos;
-        std::sort(transparentOrder_.begin(), transparentOrder_.end(),
-                  [&](uint32_t a, uint32_t b) {
-                      const glm::vec3 da = scene_.transparentInstances[a].center - eye;
-                      const glm::vec3 db = scene_.transparentInstances[b].center - eye;
-                      return glm::dot(da, da) > glm::dot(db, db);  // farthest first
-                  });
-
-        auto* target = static_cast<InstanceData*>(frame.transparentInstances.mapped);
-        for (size_t slot = 0; slot < transparentOrder_.size(); ++slot) {
-            target[slot] = scene_.transparentInstances[transparentOrder_[slot]].data;
-        }
-    }
-
-    // Move the glTF nodes, then refresh whichever arrays hold their instances.
-    // The transparent array is rewritten every frame regardless, so this only
-    // has to re-upload the two that would otherwise be static.
+    // Which buffers this frame's draws bind. Null when the scene is still and
+    // the panel is down, and then the record path falls back to the shared
+    // device-local uploads instead.
     animatedOpaque_ = frame.animatedOpaqueInstances.handle;
     animatedShadow_ = frame.animatedShadowInstances.handle;
-    // Both conditions, never one instead of the other: applySceneAnimation has
-    // to run every frame or an animated scene stops moving, and an edit has to
-    // reach this frame in flight whether or not anything is animated. The
-    // memcpys land after vkWaitForFences into HOST_COHERENT memory nothing else
-    // is reading, so there is nothing to synchronise.
-    const bool moved = applySceneAnimation(scene_, frameContext.animationTime);
-    if (moved || frame.instancesDirty) {
-        if (frame.animatedOpaqueInstances.mapped) {
-            std::memcpy(frame.animatedOpaqueInstances.mapped, scene_.opaqueInstances.data(),
-                        sizeof(InstanceData) * scene_.opaqueInstances.size());
-        }
-        if (frame.animatedShadowInstances.mapped) {
-            std::memcpy(frame.animatedShadowInstances.mapped,
-                        scene_.transparentShadowInstances.data(),
-                        sizeof(InstanceData) * scene_.transparentShadowInstances.size());
-        }
-        frame.instancesDirty = false;
-    }
+
+    // Every per-frame instance write belongs inside this call, not around it:
+    // it animates the scene and then takes all three copies from the state that
+    // left behind, which is the only order in which a transparent surface and
+    // its shadow-pass twin describe the same pose. Splitting a copy back out to
+    // either side of it is the bug it exists to prevent. The writes land after
+    // vkWaitForFences, into HOST_COHERENT memory nothing else is reading, so
+    // there is nothing to synchronise.
+    FrameInstanceTargets targets;
+    targets.transparent = static_cast<InstanceData*>(frame.transparentInstances.mapped);
+    targets.opaque      = static_cast<InstanceData*>(frame.animatedOpaqueInstances.mapped);
+    targets.transparentShadow =
+        static_cast<InstanceData*>(frame.animatedShadowInstances.mapped);
+    publishFrameInstances(scene_, frameContext.animationTime, frameContext.cameraPos,
+                          transparentOrder_, targets, frame.instancesDirty);
+    // Unconditional, and the same thing the old branch did: it cleared the flag
+    // whenever it was set, and clearing an already-clear flag is a no-op.
+    frame.instancesDirty = false;
 
     // One little emissive cube sitting on each light, so a moving light is
     // visible rather than merely inferred from its shadows.
@@ -2847,7 +2827,11 @@ void Renderer::recordOpaque(VkCommandBuffer cmd, bool textured) {
     // Instances were grouped by mesh and texture set when the scene was built,
     // so each group is one instanced draw over a contiguous run. The set only
     // has to be rebound when it changes, and the batches arrive in key order,
-    // so an untextured scene binds set 1 exactly once. The shadow pass walks
+    // so an untextured scene binds set 1 exactly once. Selecting a material
+    // variant re-points a batch's texture set, which can leave the array out of
+    // key order and cost a redundant bind or two; the test below is "did it
+    // change", not "is it sorted", so what is drawn is the same either way.
+    // The shadow pass walks
     // the same batches without binding anything: it draws a few more times than
     // its own geometry needs, which costs it nothing worth a second array.
     uint32_t bound = UINT32_MAX;

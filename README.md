@@ -31,6 +31,21 @@ rotated 20°, and five blades at roundness 0.5.
 
 ![bokeh shapes](docs/bokeh.png)
 
+The `variants` scene: one glTF file placed four times, each placement wearing a
+different `KHR_materials_variants` assignment — as authored, Surgical White,
+Commerce Green, Khronos Red. The dropdown in the Selection panel changes them
+live.
+
+![material variants](docs/variants.png)
+
+The watch is the Khronos [ChronographWatch](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/ChronographWatch)
+sample asset: © 2025 Darmstadt Graphics Group GmbH, adapted by Eric Chadwick
+from *Chronograph Watch Mudmaster* by graphiccompressor, licensed
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The image above is a
+render of it under this demo's own materials and lighting. The asset itself is
+downloaded rather than committed, as described under
+[Build and run](#build-and-run).
+
 ## What it demonstrates
 
 - **Omnidirectional shadows from a point light.** Each frame the scene is
@@ -51,6 +66,13 @@ rotated 20°, and five blades at roundness 0.5.
   sets are carried, `KHR_texture_transform` is applied, and normal mapping works
   without vertex tangents. See below for why they arrive in a per-material
   descriptor set rather than a per-instance index.
+- **Material variants, switched live.** `KHR_materials_variants` alternatives
+  are loaded alongside the assignment a file ships with, and a dropdown in the
+  Selection panel swaps between them — the watch's four looks reach seventeen
+  materials no primitive references by default. A switch rewrites the material
+  entries, the instance bytes and the descriptor set each opaque draw binds;
+  nothing is rebuilt, because the command buffers are re-recorded every frame
+  anyway. A scene file can also name a starting variant per placement.
 - **Depth of field and shaped bokeh from a physical lens.** Focus distance,
   f-number and sensor format drive a thin-lens circle of confusion read from
   the scene's own depth buffer. The blur is a half-resolution scatter-as-gather
@@ -137,10 +159,11 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
 ./build/vulkan_shadow_demo
 ```
 
-Every scene that ships here runs with nothing else fetched. The one exception is
-`textured`, which places two Khronos sample models. They are 11 MB of
-third-party CC-BY assets, so they are downloaded on request rather than
-committed:
+Every scene that ships here runs with nothing else fetched, with two exceptions:
+`textured`, which places two Khronos sample models, and `variants`, which places
+four copies of one of those same two. They are 11 MB of third-party assets under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), so they are downloaded
+on request rather than committed:
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DVSD_SAMPLE_MODELS=ON
@@ -230,7 +253,7 @@ keypress landing on the window cannot perturb the capture. That combination also
 ```
 assets/scenes/*.json  scene definitions: materials, objects, scatter blocks
                       (default, frosted, materials, models, textured,
-                      transparency)
+                      transparency, variants)
 src/scene.*           primitive meshes, material/instance types, packing
 src/scene_file.*      JSON parsing and validation
 src/gltf_loader.*     glTF 2.0 parsing: geometry, materials, texture sets
@@ -254,6 +277,12 @@ src/renderer.*        render passes, shadow cubemap, pipelines, frame submission
 src/app.*             window, input, light animation, focus, main loop
 tests/dof_lens_check.cpp
                       CPU checks of the lens model and tap tables (ctest)
+tests/variant_check.cpp
+                      CPU checks of a KHR_materials_variants switch (ctest)
+tests/shadow_twin_check.cpp
+                      CPU checks that a transparent instance and its
+                      shadow-pass twin are published from one animation
+                      state (ctest)
 docs/*-design.md      design iterations for the picker and depth of field
 ```
 
@@ -346,6 +375,11 @@ the fixed string `Selection`, never the object's name: ImGui keys the geometry i
 saves in `imgui.ini` on the window title, so a per-object title would mint an ini
 entry per click.
 
+Above those nodes, and only for a model whose file declares them, sits the
+variant dropdown — above rather than below because it decides *which* materials
+the nodes are showing, names included. See
+[Material variants](#material-variants).
+
 Each node's albedo, metallic and roughness are live. Two sliders are shown
 **disabled with a reason** rather than hidden, because hiding them leaves the
 panel quietly incomplete:
@@ -366,6 +400,36 @@ camera-sorted scene array and once in the primitive-grouped copy the shadow pass
 reads, and the caster writes a transmittance the receiver divides back out. Write
 one and not the other and the glass shadows itself. The two index lists are
 filled in the same loop iteration at build time for exactly that reason.
+
+Build time is only half of it. Every frame both arrays are read back out of the
+scene again — the scene-pass one re-sorted by camera distance and copied slot by
+slot, the shadow-pass one `memcpy`'d wholesale — and animation rewrites the
+matrices they read. So the two copies also have to be taken from one animation
+state, not one on either side of `applySceneAnimation`. They are: all three
+per-frame copies live inside `publishFrameInstances` (`src/scene.cpp`), which
+animates first and then writes every destination from what that left behind. The
+renderer hands it three mapped pointers and does none of the copying itself,
+which is the whole reason the function exists — move a copy back out to either
+side of that call and an animated transparent caster skews against itself by one
+frame.
+
+What that breaks is the divide named just above, and it is worth being exact
+about why, because the obvious answer is wrong. The transmittance a receiver
+divides back out is a value, and animation never touches it — `applySceneAnimation`
+writes `model` and nothing else, so both copies carry the same colour and the same
+alpha. The divide is exact for a geometric reason instead: the texel a receiver
+samples is the one its own caster wrote. The lookup direction is built from the
+matrix the scene pass drew with, and the texel was accumulated from the matrix the
+transmittance pass cast with. A frame apart, those address different texels, and
+the receiver divides out a contribution that is not in what it read. It is also
+specifically *not* the depth compare in the same expression: the transmittance
+pipeline masks R off (`renderer.cpp`, the GBA-only write mask) and the caster
+returns `0.0` there anyway, so a transparent surface never writes a distance and
+can never be its own occluder in that channel.
+
+Nothing shipped is both animated and transparent, so the artefact is invisible
+today and a test is the only thing that would catch it;
+`tests/shadow_twin_check.cpp` is that test.
 
 The dirty flag is one `bool` **per frame in flight**, not a countdown, and it
 starts `true`. Both halves matter. `drawFrame` returns early on an out-of-date
@@ -1084,9 +1148,10 @@ ground plane that is 115,468 triangles — exactly 2 + 15,452 + 100,002 + 12 for
 the light marker, which is the arithmetic worth checking, because a loader that
 drops or duplicates a primitive still produces a plausible picture.
 
-The watch resolves to **12** submeshes, not 29: most of its materials are
-`KHR_materials_variants` alternatives that no primitive references by default,
-and grouping is by the material actually assigned. Reading the geometry of both
+The watch resolves to **12** submeshes, not 29: the other seventeen materials
+are `KHR_materials_variants` alternatives that no primitive references by
+default, and grouping is by the material actually assigned. They are reachable —
+see [Material variants](#material-variants). Reading the geometry of both
 costs **6 ms**: the demo reaches its first frame in 162 ms on the floor-only
 scene and 168 ms with both models placed and their materials overridden, which
 is the placement that reads geometry and nothing else. Their maps cost thirty
@@ -1110,6 +1175,95 @@ they are not a manual step either: configure with `-DVSD_SAMPLE_MODELS=ON` and
 CMake fetches both against pinned hashes, or point a scene's `model` at wherever
 you already have them.
 
+### Material variants
+
+`KHR_materials_variants` lets a file ship several material assignments and name
+them. The watch declares four — Surgical White, Midnight Gold, Commerce Green,
+Khronos Red — and they are why it has 29 materials and 12 submeshes. The
+`variants` scene places the same file four times, each placement on a different
+one:
+
+```bash
+./build/vulkan_shadow_demo --scene variants
+```
+
+This is one of the two scenes that needs the optional model download — it places
+the watch four times — so it wants a tree configured with
+`-DVSD_SAMPLE_MODELS=ON`. Without it the scene file fails to resolve the
+placement and the run exits rather than starting.
+
+Pick one from the dropdown at the top of the Selection panel, or name it in the
+scene file:
+
+```json
+{ "model": "../models/gltf/ChronographWatch.glb", "variant": "Commerce Green",
+  "position": [7.5, 8, -11], "scale": [4.5, 4.5, 4.5] }
+```
+
+The first entry is **as authored**, not a fifth variant: glTF has no concept of a
+default one — a file that wants a particular look writes it into its primitives —
+so what the primitives themselves assign is a real choice the dropdown offers
+back. A `variant` naming something the file does not declare says so on stderr
+and renders as authored, and combining `variant` with `material` is an error
+rather than a precedence question, because an object's own material replaces
+every part of the model and so replaces all four variants at once.
+
+**Switching is a per-frame operation, not a rebuild.** A variant swaps the whole
+material, maps included, and that lands in three places: the `SceneMaterial`
+entries the panel edits, the instance bytes in the opaque and transparent arrays,
+and — for opaque geometry — the descriptor set its draw binds. The third is the
+one the descriptor model forces. Without `VK_EXT_descriptor_indexing` a texture
+set is bound per draw, so an opaque instance carries no maps of its own; its
+batch does. Command buffers are re-recorded every frame and read `opaqueBatches`
+as they go, so re-pointing a batch is enough and nothing is rebuilt.
+
+Three things have to hold at build time for that to work, and none of them is
+free:
+
+- **Every variant's texture set exists before the renderer does.** The descriptor
+  sets are allocated once from `SceneData::textureSets` and indexed unchecked, so
+  the loader decodes the maps of materials nothing is showing yet. The `textured`
+  scene reports 24 material sets for what is visibly two models.
+- **A slot is transparent if *any* of its variants is.** Which array an instance
+  lives in, how it is batched, and whether a transmittance pass exists at all are
+  decided at build; a switch must not be able to reopen that. So a slot that is
+  glass in one variant draws through the blend path in all of them — at alpha 1
+  when the variant showing is opaque, which composites identically but neither
+  writes depth nor occludes.
+- **Two placements that can switch apart cannot share a draw.** A batch binds one
+  descriptor set for every instance in it, so the batch key carries a per-placement
+  scope — but only on the headings a switch can actually re-point. Six of the
+  watch's twelve wear one material in all four variants (its backplate, clasp,
+  glass, both hands and the dial), and those keep scope 0 and go on batching
+  across placements, as does every part of a model that declares no variants.
+  The four watches come to 31 opaque draws rather than 52, and the scene 32
+  rather than 53 once its ground plane is counted. Splitting too little is the
+  dangerous direction — it binds another placement's maps the moment anything
+  switches — so it is the direction `ctest` checks hardest.
+
+The same reasoning decides the refraction and frosted-caster passes, which are
+also built once: they ask `SceneData::hasFrostedSurface()`, which looks at every
+variant rather than the one showing, so selecting a frosted variant later does
+not need a renderer that was never built.
+
+A switch replaces the whole material, so it also replaces anything the sliders
+had done to it — the values come from the file, not from what was last edited.
+Editing after a switch works exactly as before; it is only that switching away
+and back is a reload rather than an undo.
+
+`tests/variant_check.cpp` covers the parts of a switch that fail quietly — that
+the arrays keep their shape across one, that it leaves the shadow-pass copy of a
+transparent surface holding the same bytes as the scene-pass copy, that the grid
+flag survives, that two placements on different variants never share a
+re-pointable batch, and that every opaque instance is drawn by a batch binding
+its own maps in each of the sixteen states it walks its three dropdowns
+through — not only in the one the scene was built in, which is the state a
+build-time check would agree with by construction. That those same two copies
+stay in step across a
+*frame* rather than across a switch — the other side of the invariant, and the
+one animation can break — is `tests/shadow_twin_check.cpp`. Both run under
+`ctest`.
+
 ### Textures
 
 All five slots of glTF's metallic-roughness material are read and sampled — base
@@ -1123,9 +1277,9 @@ scene is the one that exercises them:
 
 ```
 Scene:    "textured glTF" from assets/scenes/textured.json
-          16 objects (1 transparent), 115468 triangles, 19 meshes
+          3 objects, 16 instances (1 transparent), 115468 triangles, 19 meshes
 Textures: 13 images -> 13 GPU textures, 176 MB with mips
-          10 material sets, 2 samplers
+          24 material sets, 2 samplers
 ```
 
 **A descriptor set per material, not a texture index per instance.** The
@@ -1317,6 +1471,10 @@ literal entries:
 }
 ```
 
+An object is a `primitive` or a `model`, placed by `position`, `rotation` and
+`scale`, with an optional `material`, an optional `grid`, and — for a model whose
+file declares them — an optional `variant`.
+
 A `material` is either a name from the library or an inline object. Every field
 is optional and defaults sensibly, but **unknown fields are rejected** — a
 typo'd `"metalic"` would otherwise silently leave the surface a dielectric:
@@ -1329,12 +1487,13 @@ error: scene file: materials.m: unknown field "metalic"
 JSON has no comments, so a `"//"` key is ignored anywhere, as is a bare string
 inside an array — which is how the shipped scenes annotate themselves.
 
-Six scenes are included. Three are written in primitives alone: `default` (the
+Seven scenes are included. Three are written in primitives alone: `default` (the
 box field, plus material and transparency examples), `materials`, a clean sweep
 of metallic, roughness and transparency, and `transparency`, which exercises
 transparent objects casting and receiving shadows. `frosted` adds the see-through
-blur to that last one. The remaining two place glTF files: `models` for their
-geometry and `textured` for their maps as well.
+blur to that last one. The remaining three place glTF files: `models` for their
+geometry, `textured` for their maps as well, and `variants` for one file worn
+four ways.
 
 ```bash
 ./build/vulkan_shadow_demo --scene materials
@@ -1368,7 +1527,9 @@ Three of the five are editable at runtime from the Selection window: `color`,
 `metallic` and `roughness`. `blur` joins them on a transparent material in a run
 where something still reads it. `transparency` never does — it is what decided
 the scene's array layout, batching and pass structure, and those are fixed when
-the renderer is built. All five reach an instance through one function,
+the renderer is built. A variant switch writes all five at once and is bound by
+the same rule, which is why a slot is latched transparent if *any* of its
+variants is. All five reach an instance through one function,
 `applyMaterialToInstance`, whether they arrive from a scene file at load or from
 a slider mid-frame, so the roughness floor, the transparency-to-alpha inversion
 and the blur gate exist once and cannot drift apart.

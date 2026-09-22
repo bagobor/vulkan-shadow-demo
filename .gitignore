@@ -9,3 +9,4 @@ imgui.ini
 # Where -DVSD_SAMPLE_MODELS=ON puts the Khronos sample models. Downloaded, not
 # committed: 11 MB of third-party assets with their own licence.
 assets/models/gltf/
+.omx/

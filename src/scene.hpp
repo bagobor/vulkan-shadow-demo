@@ -142,6 +142,11 @@ struct SceneObject {
     // object. Carried only so the picker's panel has something to call it -
     // nothing in the draw path reads it.
     std::string materialName;
+    // Which KHR_materials_variants variant this placement starts on, by the
+    // name the file gives it. Empty - and any name the file does not declare -
+    // leaves it on the file's own assignment. Two placements of one model can
+    // name different variants.
+    std::string variant;
     // Draws a faint reference grid on upward-facing surfaces; a presentation
     // detail of the ground plane rather than a material property.
     bool grid = false;
@@ -185,6 +190,15 @@ struct PrimitiveRange {
 // descriptor indexing requires a descriptor index to be dynamically uniform -
 // which a per-instance one inside an instanced draw is not. So instances that
 // differ in their textures cannot share a draw, and the batching key says so.
+//
+// textureSet is also the one field here that is not fixed at build: selecting a
+// material variant re-points it on the batches of the placement that switched.
+// The grouping key carries a per-placement scope to make that safe, but only on
+// the headings a switch can actually re-point: a heading that names one material
+// in every variant keeps scope 0 and goes on batching across placements, as does
+// every part of a model that declares no variants. So the invariant is that two
+// placements never share a *re-pointable* batch, which is what stops a switch
+// re-pointing a draw that also covers instances it does not own.
 struct DrawBatch {
     MeshId    mesh          = 0;
     uint32_t  textureSet    = 0;  // index into SceneData::textureSets
@@ -240,14 +254,19 @@ struct MeshBounds {
 // knows they belong together.
 struct SceneMaterial {
     // The scene file's library key, or the glTF material's own name. Empty
-    // only for an inline material object, which has no name to give.
+    // only for an inline material object, which has no name to give. All three
+    // of these are rewritten in place by a variant switch - the entry is a
+    // slot, and which of a file's materials is in it is what a variant picks.
     std::string name;
     uint32_t    textureSet = 0;  // index into SceneData::textureSets
     Material    material;        // authoritative after an edit
     // True when this material's transparency put its instances in the
     // transparent array. Latched at build: crossing the 0.001 threshold at
     // runtime would change array membership, batch keys and whether a
-    // transmittance pass exists at all, so the UI disables that slider.
+    // transmittance pass exists at all, so the UI disables that slider. A
+    // variant slot latches it for the whole slot - transparent if *any* variant
+    // of it is - because a switch must not have to move an instance between
+    // arrays either.
     bool        transparent = false;
 
     std::vector<uint32_t> opaqueIndices;
@@ -259,6 +278,46 @@ struct SceneMaterial {
     // surface shadowing itself.
     std::vector<uint32_t> transparentIndices;
     std::vector<uint32_t> transparentShadowIndices;
+};
+
+// ------------------------------------------------------------------ variants
+
+// What one switchable slot wears in one variant. KHR_materials_variants swaps
+// the whole material, maps included, so a variant is never just a colour.
+struct SceneVariantMaterial {
+    std::string name;
+    uint32_t    textureSet = 0;  // index into SceneData::textureSets
+    Material    material;
+};
+
+// One switchable slot of a placed model: the parts that wear one material
+// together, and what that material is in every variant the file declares.
+struct SceneVariantSlot {
+    // The live entry in SceneData::materials. A switch rewrites what that entry
+    // holds rather than adding entries, so its index stays valid - the panel
+    // keeps its open nodes and the picker keeps its selection across a switch.
+    uint32_t material = 0;
+    // Indexed the way GltfPart::materials is: 0 is the file's own assignment
+    // and 1 + v is the file's variant v.
+    std::vector<SceneVariantMaterial> options;
+    // The opaque batches drawing this slot's parts. A batch binds one
+    // descriptor set for all of its instances, so a switch has to re-point
+    // them; transparent instances carry their own texture set and are reached
+    // through SceneMaterial's index lists instead.
+    std::vector<uint32_t> opaqueBatches;
+};
+
+// KHR_materials_variants for one placed model. The extension is per file, but
+// this is per placement: two copies of the same watch can wear different
+// variants, and the batching below is what keeps them apart.
+struct SceneVariantSet {
+    uint32_t                      object = 0;  // index into SceneData::objects
+    std::vector<std::string>      names;       // the file's own, in its own order
+    // 0 selects the assignment the file's primitives themselves make; 1 + v
+    // selects names[v]. glTF has no concept of a default variant - a file that
+    // wants one writes it into its primitives - so a scene starts at 0.
+    uint32_t                      active = 0;
+    std::vector<SceneVariantSlot> slots;
 };
 
 // One authored SceneObject, kept so a click can name what it hit. buildScene()
@@ -274,6 +333,10 @@ struct SceneObjectInfo {
     // material, which replaces the model's for every part, and then it has one
     // as well.
     std::vector<uint32_t> materials;
+    // Index into SceneData::variantSets, -1 when this object's file declares no
+    // KHR_materials_variants - which is every object in every shipped scene but
+    // the watch.
+    int32_t               variantSet = -1;
 };
 
 // One drawable instance, as the picker sees it. Deliberately carries no model
@@ -344,8 +407,17 @@ struct SceneData {
     std::vector<SceneObjectInfo>  objects;
     std::vector<SceneMaterial>    materials;
     std::vector<PickableInstance> pickables;
+    // One per placed model whose file declares KHR_materials_variants.
+    std::vector<SceneVariantSet>  variantSets;
 
     bool hasAnimation() const { return !animatedInstances.empty(); }
+
+    // True when anything the scene can put on screen is both see-through and
+    // frosted - including a variant nothing has switched to yet. The refraction
+    // pass and the frosted-caster shadow pass are decided once, when the
+    // renderer is built, so they have to be decided for every variant the scene
+    // can reach and not only for the one showing.
+    bool hasFrostedSurface() const;
 
     // Instances, not authored objects: one glTF model contributes one per part.
     // `objects` above is the authored count.
@@ -377,6 +449,71 @@ const glm::mat4& instanceModel(const SceneData& scene, const PickableInstance& p
 // Rewrites the model matrix of every animated instance for `time` seconds and
 // returns true when anything moved. Cheap to call when nothing is animated.
 bool applySceneAnimation(SceneData& scene, float time);
+
+// Where one frame in flight wants this frame's instance bytes written. Any of
+// them may be null: a scene with no transparent surfaces has no transparent
+// buffer, and a still scene with the panel down keeps the animated arrays in
+// one device-local upload instead of a copy per frame. No Vulkan type crosses
+// this boundary - these are the mapped pointers and nothing more.
+//
+// A non-null pointer must have room for the whole matching SceneData array; the
+// length is not carried here, so the caller's allocation and the scene it came
+// from have to be the same scene. The renderer's are: it sizes all three from
+// these arrays in createFrameResources and reallocates on every scene swap.
+struct FrameInstanceTargets {
+    InstanceData* transparent       = nullptr;  // the scene pass, camera-ordered
+    InstanceData* opaque            = nullptr;  // the scene and depth prepasses
+    InstanceData* transparentShadow = nullptr;  // the transmittance pass
+};
+
+// Animates the scene to `time`, then writes every per-frame copy of it from the
+// state that left behind. Returns whether anything moved.
+//
+// The three copies are published by one function because they are not
+// independent. `transparent` and `transparentShadow` are the same surfaces seen
+// by two passes, and the shader only reconciles them if both describe one pose.
+// A transparent receiver divides its own transmittance back out of the shadow
+// lookup, and that is exact only while the texel it samples is the one its own
+// caster wrote: the lookup direction is built from the matrix the scene pass
+// drew with, the texel was accumulated from the matrix the transmittance pass
+// cast with. Read one array before the animation and the other after and those
+// are a frame apart, addressing different texels, so the surface divides out a
+// contribution that is not in what it read.
+//
+// Not the depth compare sitting in the same expression, which is the tempting
+// answer and the wrong one: the transmittance pipeline masks R off and its
+// caster returns 0.0 there, so a transparent surface never writes a distance
+// and is never its own occluder in that channel. The value being divided is not
+// at fault either - animation writes `model` and nothing else, so colour and
+// alpha are identical on both sides. Only the texel correspondence breaks.
+//
+// Keeping the order in one place is also what makes it checkable without a
+// device - see tests/shadow_twin_check.cpp.
+//
+// `order` is the caller's reusable index buffer, resized here and left holding
+// the back-to-front permutation; the draw path replays it to bind each
+// instance's texture set. `uploadStatic` forces the two arrays that would
+// otherwise be skipped when nothing moved, which is how a material edit reaches
+// a frame in flight in a scene that is not animated at all.
+//
+// Once per frame, after the fence for that frame has been waited on.
+bool publishFrameInstances(SceneData& scene, float time, const glm::vec3& cameraPos,
+                           std::vector<uint32_t>& order,
+                           const FrameInstanceTargets& targets, bool uploadStatic);
+
+// Puts variant set `set` on its option `variant` - 0 for the file's own
+// assignment, 1 + v for the file's variant v - and returns true when that
+// changed anything. Every slot of the set is rewritten: the SceneMaterial
+// entries it owns take the new values and texture set, the instance bytes of
+// each are rewritten through applyMaterialToInstance, and the opaque batches
+// drawing them are re-pointed at the new set's descriptor.
+//
+// What it deliberately does not do is move an instance between the opaque and
+// transparent arrays, resize anything, or touch a batch key. The scene that
+// comes back has the same shape it had, which is what makes a switch a
+// per-frame operation rather than a rebuild. The renderer still has to re-upload
+// the instance buffers afterwards; see Renderer::selectVariant.
+bool applySceneVariant(SceneData& scene, uint32_t set, uint32_t variant);
 
 // Builds the shared primitive meshes and packs `objects` into instance arrays.
 SceneData buildScene(std::string name, const std::vector<SceneObject>& objects);
