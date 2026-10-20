@@ -277,6 +277,9 @@ src/renderer.*        render passes, shadow cubemap, pipelines, frame submission
 src/app.*             window, input, light animation, focus, main loop
 tests/dof_lens_check.cpp
                       CPU checks of the lens model and tap tables (ctest)
+tests/animation_check.cpp
+                      CPU checks that malformed keyframe times are refused
+                      and that sampling stays inside its arrays (ctest)
 tests/variant_check.cpp
                       CPU checks of a KHR_materials_variants switch (ctest)
 tests/shadow_twin_check.cpp

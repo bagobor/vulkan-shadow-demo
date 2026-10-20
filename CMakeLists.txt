@@ -304,6 +304,20 @@ if(NOT MSVC)
 endif()
 add_test(NAME dof_lens COMMAND dof_lens_check)
 
+# CPU checks of animation sampling on keyframes a file controls: the loader
+# refusing times the evaluator's binary search cannot survive, and the evaluator
+# staying inside its arrays whatever it is handed. Writes its own glTF files, so
+# unlike the two below it needs no download and always runs.
+add_executable(animation_check tests/animation_check.cpp src/gltf_loader.cpp
+               src/gltf_animation.cpp src/texture_loader.cpp)
+target_include_directories(animation_check PRIVATE src)
+target_link_libraries(animation_check PRIVATE Vulkan::Vulkan glm::glm cgltf stb_image)
+if(NOT MSVC)
+    target_compile_options(animation_check PRIVATE
+        -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+endif()
+add_test(NAME animation COMMAND animation_check)
+
 # CPU checks of the material-variant switch. Needs the scene and loader layers,
 # which between them want cgltf and stb_image, but no device: buildScene() and
 # applySceneVariant() are pure CPU, which is what makes them testable at all.

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 
 namespace vsd {
 
@@ -16,17 +17,28 @@ struct Span {
     float  factor = 0.0f;
 };
 
-Span findSpan(const std::vector<float>& times, float time) {
+// Only the first `keys` times are searched: that is how many keyframes the
+// sampler has values for, and nothing past it may be read.
+Span findSpan(const std::vector<float>& times, size_t keys, float time) {
     Span span;
-    if (times.size() < 2) return span;
+    if (keys < 2) return span;
     if (time <= times.front()) return span;
-    if (time >= times.back()) {
-        span.first = span.second = times.size() - 1;
+    if (time >= times[keys - 1]) {
+        span.first = span.second = keys - 1;
         return span;
     }
     // upper_bound rather than a scan: a 60-second second-hand track is 121
     // keyframes, and something longer would be worse.
-    const auto next  = std::upper_bound(times.begin(), times.end(), time);
+    const auto end  = times.begin() + static_cast<std::ptrdiff_t>(keys);
+    const auto next = std::upper_bound(times.begin(), end, time);
+    // The loader refuses non-finite and decreasing times, but hand-built
+    // samplers reach here too. A NaN key compares false both ways, which can
+    // walk the search off either end; hold the end it reached instead.
+    if (next == times.begin()) return span;
+    if (next == end) {
+        span.first = span.second = keys - 1;
+        return span;
+    }
     span.second      = static_cast<size_t>(next - times.begin());
     span.first       = span.second - 1;
     const float span0 = times[span.first];
@@ -37,18 +49,28 @@ Span findSpan(const std::vector<float>& times, float time) {
 
 glm::vec4 sampleAt(const GltfSampler& sampler, float time, bool rotation) {
     if (sampler.values.empty()) return glm::vec4(0.0f);
-    if (sampler.times.size() < 2 || sampler.values.size() < 2) return sampler.values.front();
 
-    const Span span = findSpan(sampler.times, time);
+    // As many keyframes as there are both times and values for. A loaded file
+    // has the two in step - cgltf_validate compares the counts - but a sampler
+    // built by hand need not, and every index below is bounded by this rather
+    // than by either array alone.
+    const bool   cubic = sampler.interpolation == GltfInterpolation::CubicSpline;
+    const size_t keys  = std::min(sampler.times.size(), sampler.values.size() / (cubic ? 3 : 1));
+    if (keys < 2) {
+        // Nothing to interpolate. A cubic key's value is its middle entry.
+        return sampler.values[cubic && sampler.values.size() > 1 ? 1 : 0];
+    }
+
+    const Span span = findSpan(sampler.times, keys, time);
 
     if (sampler.interpolation == GltfInterpolation::Step) {
         return sampler.values[span.first];
     }
-    if (sampler.interpolation == GltfInterpolation::CubicSpline) {
-        // Three values per keyframe: in-tangent, value, out-tangent.
+    if (cubic) {
+        // Three values per keyframe: in-tangent, value, out-tangent. With
+        // span.second < keys, b + 2 < 3 * keys <= values.size().
         const size_t a = span.first * 3;
         const size_t b = span.second * 3;
-        if (b + 2 >= sampler.values.size()) return sampler.values[a + 1];
         const float dt = sampler.times[span.second] - sampler.times[span.first];
         const float t  = span.factor;
         const float t2 = t * t;

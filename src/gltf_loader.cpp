@@ -197,6 +197,20 @@ GltfModel loadGltfFile(const std::string& path, bool withTextures) {
             for (cgltf_size k = 0; k < from.input->count; ++k) {
                 cgltf_accessor_read_float(from.input, k, &sampler.times[k], 1);
             }
+            // cgltf_validate compares key counts but never the keys. The spec
+            // requires them strictly increasing, and the evaluator binary
+            // searches them: a NaN compares false both ways and walks the search
+            // off the end of the array, a step backwards sends it to the wrong
+            // span. Equal neighbours are let through - exporters write them and
+            // the search handles them - so this refuses only what breaks it.
+            for (size_t k = 0; k < sampler.times.size(); ++k) {
+                if (!std::isfinite(sampler.times[k]) ||
+                    (k > 0 && sampler.times[k] < sampler.times[k - 1])) {
+                    fail(path, "animation " + std::to_string(a) + " sampler " +
+                                   std::to_string(s) + ": keyframe times must be finite and " +
+                                   "non-decreasing, key " + std::to_string(k) + " is not");
+                }
+            }
             sampler.values.resize(from.output->count);
             const cgltf_size components =
                 from.output->type == cgltf_type_vec4 ? 4 : 3;
