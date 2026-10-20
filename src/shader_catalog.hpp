@@ -43,6 +43,13 @@ namespace vsd {
 // out from the entry point's function, which is why kOpFunctionCall is tracked.
 class ShaderCatalog {
 public:
+    // How many descriptor sets the renderer binds. Set 0 is per frame - the
+    // camera, the shadow map, whatever image the pass reads - and set 1 is per
+    // material, holding its texture maps and the constants that go with them.
+    // A shader reaching for a third set would compile and then quietly sample
+    // nothing, so reflection rejects it instead.
+    static constexpr uint32_t kDescriptorSetCount = 2;
+
     // A descriptor an entry point actually reaches.
     struct ReflectedBinding {
         uint32_t         set     = 0;
@@ -85,11 +92,12 @@ public:
         const std::string& technique,
         const std::vector<VkVertexInputAttributeDescription>& declared) const;
 
-    // Every descriptor binding reachable from any stage of any named technique,
-    // with the stage flags unioned. Pass every technique that will share one
-    // pipeline layout.
+    // Every binding in descriptor set `set` reachable from any stage of any
+    // named technique, with the stage flags unioned. Pass every technique that
+    // will share one pipeline layout. A set no technique touches comes back
+    // empty, which is a legal - and empty - descriptor set layout.
     std::vector<VkDescriptorSetLayoutBinding> descriptorBindingsFor(
-        const std::vector<std::string>& techniques) const;
+        const std::vector<std::string>& techniques, uint32_t set = 0) const;
 
     // Which stages of those techniques read push constants; 0 if none do.
     VkShaderStageFlags pushConstantStagesFor(

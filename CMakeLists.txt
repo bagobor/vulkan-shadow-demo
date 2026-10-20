@@ -57,6 +57,94 @@ if(NOT glm_FOUND)
     FetchContent_MakeAvailable(glm)
 endif()
 
+# cgltf parses glTF 2.0 (and .glb) and nothing else - no glTF 1.0, no
+# dependencies. It resolves image URIs and buffer views but decodes no pixels;
+# stb_image below does that half.
+FetchContent_Declare(cgltf_header
+    URL "https://raw.githubusercontent.com/jkuhlmann/cgltf/v1.15/cgltf.h"
+    URL_HASH "SHA256=e378a21c084bf1f288bb799de827bb26906efb024255f1ecf1705ea13f11c6ec"
+    DOWNLOAD_NO_EXTRACT TRUE)
+FetchContent_MakeAvailable(cgltf_header)
+set(CGLTF_INCLUDE_DIR "${CMAKE_BINARY_DIR}/_deps/cgltf-include")
+file(MAKE_DIRECTORY "${CGLTF_INCLUDE_DIR}")
+file(COPY "${cgltf_header_SOURCE_DIR}/cgltf.h" DESTINATION "${CGLTF_INCLUDE_DIR}")
+add_library(cgltf INTERFACE)
+target_include_directories(cgltf INTERFACE "${CGLTF_INCLUDE_DIR}")
+
+# stb_image decodes the PNG and JPEG a glTF file points at. Pinned to a commit
+# rather than a tag because stb publishes no release tarballs; v2.30 is the
+# version in that tree. Header-only, so one translation unit defines the
+# implementation - see src/texture_loader.cpp.
+FetchContent_Declare(stb_image_header
+    URL "https://raw.githubusercontent.com/nothings/stb/f0569113c93ad095470c54bf34a17b36646bbbb5/stb_image.h"
+    URL_HASH "SHA256=594c2fe35d49488b4382dbfaec8f98366defca819d916ac95becf3e75f4200b3"
+    DOWNLOAD_NO_EXTRACT TRUE)
+FetchContent_MakeAvailable(stb_image_header)
+set(STB_INCLUDE_DIR "${CMAKE_BINARY_DIR}/_deps/stb-include")
+file(MAKE_DIRECTORY "${STB_INCLUDE_DIR}")
+file(COPY "${stb_image_header_SOURCE_DIR}/stb_image.h" DESTINATION "${STB_INCLUDE_DIR}")
+add_library(stb_image INTERFACE)
+target_include_directories(stb_image INTERFACE "${STB_INCLUDE_DIR}")
+
+# The Khronos sample models the texture and variant paths are written against.
+# Off by default, because they are 11 MB of third-party CC-BY assets; turned on,
+# they land beside the committed model, which is where assets/scenes/textured.json
+# and assets/scenes/variants.json look for them. Those two scenes are the only
+# ones that need this - every other scene committed here runs without it - and
+# both exit with a "no such file" on the placement if it is off.
+option(VSD_SAMPLE_MODELS
+       "Download the Khronos sample models the 'textured' and 'variants' scenes place"
+       OFF)
+if(VSD_SAMPLE_MODELS)
+    # Pinned to a commit rather than to main. An asset repository publishes no
+    # releases, and a hash pinned to a moving branch verifies nothing: it would
+    # start failing the day upstream re-exports a model, which is precisely the
+    # day the bytes should be looked at rather than trusted.
+    set(VSD_SAMPLE_MODEL_COMMIT 90d7ede14c7e280af263824604b427a1ca02cb66)
+    set(VSD_SAMPLE_MODEL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/assets/models/gltf")
+
+    function(vsd_fetch_sample_model name sha256)
+        # file(DOWNLOAD) with EXPECTED_HASH hashes what is already there and
+        # skips the transfer when it matches, so this is a no-op on rebuilds.
+        file(DOWNLOAD
+            "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/${VSD_SAMPLE_MODEL_COMMIT}/Models/${name}/glTF-Binary/${name}.glb"
+            "${VSD_SAMPLE_MODEL_DIR}/${name}.glb"
+            EXPECTED_HASH "SHA256=${sha256}"
+            TLS_VERIFY ON
+            SHOW_PROGRESS)
+    endfunction()
+
+    vsd_fetch_sample_model(DamagedHelmet
+        a1e3b04de97b11de564ce6e53b95f02954a297f0008183ac63a4f5974f6b32d8)
+    vsd_fetch_sample_model(ChronographWatch
+        8e875fcd83efb433afed9ef1c18b2c2b2e075e2bf48371cadfd2a3cf529f1aef)
+endif()
+
+# Dear ImGui, for the in-window controls. It ships no build system of its own,
+# so the sources and the two backends it needs are compiled here. Kept as its
+# own target so its warnings do not have to satisfy this project's -Wall -Wextra.
+FetchContent_Declare(imgui
+    GIT_REPOSITORY https://github.com/ocornut/imgui.git
+    GIT_TAG v1.92.9
+    GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(imgui)
+
+add_library(imgui STATIC
+    "${imgui_SOURCE_DIR}/imgui.cpp"
+    "${imgui_SOURCE_DIR}/imgui_draw.cpp"
+    "${imgui_SOURCE_DIR}/imgui_tables.cpp"
+    "${imgui_SOURCE_DIR}/imgui_widgets.cpp"
+    "${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp"
+    "${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp")
+target_include_directories(imgui PUBLIC
+    "${imgui_SOURCE_DIR}" "${imgui_SOURCE_DIR}/backends")
+# Deliberately NO IMGUI_IMPL_VULKAN_NO_PROTOTYPES here. The backend tests it
+# with #if defined(), so even defining it to 0 switches it to a function-pointer
+# table that then has to be filled by ImGui_ImplVulkan_LoadFunctions - and if it
+# is not, every Vulkan call in the backend is a null pointer. This project links
+# the loader and calls the prototypes directly, like the rest of the code.
+target_link_libraries(imgui PUBLIC Vulkan::Vulkan glfw)
+
 # ------------------------------------------------------------ shader compiling
 # Shaders are written in Slang (https://github.com/shader-slang/slang) and
 # compiled to SPIR-V. Each .slang file holds both its vertex and fragment entry
@@ -172,15 +260,20 @@ add_executable(vulkan_shadow_demo
     src/swapchain.cpp
     src/scene.cpp
     src/scene_file.cpp
+    src/gltf_loader.cpp
+    src/gltf_animation.cpp
+    src/texture_loader.cpp
     src/shader_catalog.cpp
     src/camera.cpp
+    src/picking.cpp
     src/renderer.cpp
     src/app.cpp)
 
 add_dependencies(vulkan_shadow_demo shaders)
 
 target_link_libraries(vulkan_shadow_demo
-    PRIVATE Vulkan::Vulkan glfw glm::glm nlohmann_json::nlohmann_json)
+    PRIVATE Vulkan::Vulkan glfw glm::glm nlohmann_json::nlohmann_json imgui cgltf
+            stb_image)
 
 target_compile_definitions(vulkan_shadow_demo PRIVATE
     SHADER_BUILD_DIR="${SHADER_OUT_DIR}"
@@ -197,3 +290,72 @@ endif()
 # Validation layers default on for Debug builds only.
 target_compile_definitions(vulkan_shadow_demo PRIVATE
     $<$<CONFIG:Debug>:DEMO_DEBUG=1>)
+
+# ----------------------------------------------------------------------- tests
+# CPU checks of the depth-of-field lens model against the real camera. Needs
+# the Vulkan headers only, for vk_common.hpp.
+enable_testing()
+add_executable(dof_lens_check tests/dof_lens_check.cpp src/camera.cpp)
+target_include_directories(dof_lens_check PRIVATE src)
+target_link_libraries(dof_lens_check PRIVATE Vulkan::Vulkan glm::glm)
+if(NOT MSVC)
+    target_compile_options(dof_lens_check PRIVATE
+        -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+endif()
+add_test(NAME dof_lens COMMAND dof_lens_check)
+
+# CPU checks of animation sampling on keyframes a file controls: the loader
+# refusing times the evaluator's binary search cannot survive, and the evaluator
+# staying inside its arrays whatever it is handed. Writes its own glTF files, so
+# unlike the two below it needs no download and always runs.
+add_executable(animation_check tests/animation_check.cpp src/gltf_loader.cpp
+               src/gltf_animation.cpp src/texture_loader.cpp)
+target_include_directories(animation_check PRIVATE src)
+target_link_libraries(animation_check PRIVATE Vulkan::Vulkan glm::glm cgltf stb_image)
+if(NOT MSVC)
+    target_compile_options(animation_check PRIVATE
+        -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+endif()
+add_test(NAME animation COMMAND animation_check)
+
+# CPU checks of the material-variant switch. Needs the scene and loader layers,
+# which between them want cgltf and stb_image, but no device: buildScene() and
+# applySceneVariant() are pure CPU, which is what makes them testable at all.
+add_executable(variant_check tests/variant_check.cpp src/scene.cpp src/gltf_loader.cpp
+               src/gltf_animation.cpp src/texture_loader.cpp)
+target_include_directories(variant_check PRIVATE src)
+target_link_libraries(variant_check PRIVATE Vulkan::Vulkan glm::glm cgltf stb_image)
+if(NOT MSVC)
+    target_compile_options(variant_check PRIVATE
+        -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+endif()
+# The model half of the test needs the optional sample download. Without it the
+# binary exits 77 and ctest reports the test SKIPPED rather than Passed - which
+# matters more than it looks: buildScene() is reached only through that half, so
+# on a default clone a plain green tick here would claim coverage of the variant
+# tables and the batch scope that nothing actually ran.
+add_test(NAME variants COMMAND variant_check
+         "${CMAKE_CURRENT_SOURCE_DIR}/assets/models/gltf/ChronographWatch.glb")
+set_tests_properties(variants PROPERTIES SKIP_RETURN_CODE 77)
+
+# CPU checks of the shadow self-transmittance invariant across a frame. The
+# scene layer keeps a transparent instance and its shadow-pass twin in step;
+# what can still skew them is the order one frame reads the two arrays back in,
+# and publishFrameInstances() is that order with no device attached - it takes
+# raw InstanceData* destinations, which are the renderer's mapped buffers in the
+# demo and plain vectors here. Same sources as variant_check, same optional
+# model half.
+add_executable(shadow_twin_check tests/shadow_twin_check.cpp src/scene.cpp
+               src/gltf_loader.cpp src/gltf_animation.cpp src/texture_loader.cpp)
+target_include_directories(shadow_twin_check PRIVATE src)
+target_link_libraries(shadow_twin_check PRIVATE Vulkan::Vulkan glm::glm cgltf stb_image)
+if(NOT MSVC)
+    target_compile_options(shadow_twin_check PRIVATE
+        -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+endif()
+# Same optional half, same 77. The hand-built vehicle carries the invariant on
+# every machine, so this one still checks something real without the download -
+# but it never reaches buildScene either, so the run is reported as skipped.
+add_test(NAME shadow_twins COMMAND shadow_twin_check
+         "${CMAKE_CURRENT_SOURCE_DIR}/assets/models/gltf/ChronographWatch.glb")
+set_tests_properties(shadow_twins PROPERTIES SKIP_RETURN_CODE 77)

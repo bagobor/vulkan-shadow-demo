@@ -1,5 +1,8 @@
 #pragma once
 
+#include "dof_lens.hpp"
+#include "vk_common.hpp"
+
 #include <cstdint>
 #include <string>
 
@@ -62,6 +65,26 @@ struct Config {
     // Linear scale applied before the tonemap curve. 1 reproduces the exposure
     // the per-fragment tonemap used to give.
     float exposure  = 1.0f;
+
+    // Starting values for the controls in the UI, which owns them from then on.
+    glm::vec3 ambientColor{0.42f, 0.52f, 0.72f};
+    float     ambientIntensity = 0.26f;
+    // Draw the ImGui panel. Forced off for a fixed-frame capture, so
+    // --frames/--screenshot stays reproducible.
+    bool      ui = true;
+    // Pins the glTF animation clock to this many seconds and stops it there, so
+    // a capture shows a chosen pose. Negative means "run normally".
+    float     animationTime = -1.0f;
+
+    // Depth of field. `dof` seeds the panel, which owns the settings from then
+    // on. Everything is built only when it can be used: an interactive run, or
+    // --dof / --dof-standby. A capture without either creates exactly the
+    // Vulkan objects it did before depth of field existed.
+    DofSettings dof;
+    bool        noDof          = false;  // kill switch: build nothing, whatever else is asked
+    bool        dofStandby     = false;  // build everything, start with it off
+    bool        dofForcePasses = false;  // run the blur passes even when nothing could blur
+    int         dofCycle       = 0;      // toggle every N frames (validation coverage); 0 = never
 
     // Presentation
     uint32_t msaaSamples = 4;      // 1, 2, 4 or 8 (clamped to what the GPU supports)

@@ -1,0 +1,37 @@
+{
+  "name": "material variants",
+
+  "materials": {
+    "floor": { "color": [0.50, 0.51, 0.54], "metallic": 0.0, "roughness": 0.88 }
+  },
+
+  "objects": [
+    { "primitive": "plane", "material": "floor", "scale": [220, 1, 220], "grid": true },
+
+    "The watch is downloaded rather than committed - configure with",
+    "-DVSD_SAMPLE_MODELS=ON, or drop the .glb into assets/models/gltf yourself.",
+    "Without it this scene cannot resolve its placements and the run exits.",
+
+    "KHR_materials_variants: one file, four named material assignments. The",
+    "watch declares 29 materials of which only 12 are assigned by its own",
+    "primitives - the other seventeen are these. Each placement carries its own",
+    "selection, which is the point: a variant is per placement, not per file,",
+    "so the same .glb wears four looks in one frame.",
+
+    "Left to right, and back to front. The first names no variant, so it is the",
+    "assignment the file itself ships with - which is the gold one, because",
+    "glTF has no default variant and a file that wants a look writes it into",
+    "its primitives.",
+    { "model": "../models/gltf/ChronographWatch.glb",
+      "position": [-16, 8, 23], "rotation": [0, 25, 0], "scale": [4.5, 4.5, 4.5] },
+
+    { "model": "../models/gltf/ChronographWatch.glb", "variant": "Surgical White",
+      "position": [-5.3, 8, 7.7], "rotation": [0, 25, 0], "scale": [4.5, 4.5, 4.5] },
+
+    { "model": "../models/gltf/ChronographWatch.glb", "variant": "Commerce Green",
+      "position": [5.3, 8, -7.7], "rotation": [0, 25, 0], "scale": [4.5, 4.5, 4.5] },
+
+    { "model": "../models/gltf/ChronographWatch.glb", "variant": "Khronos Red",
+      "position": [16, 8, -23], "rotation": [0, 25, 0], "scale": [4.5, 4.5, 4.5] }
+  ]
+}

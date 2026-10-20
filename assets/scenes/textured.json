@@ -1,0 +1,29 @@
+{
+  "name": "textured glTF",
+
+  "materials": {
+    "floor": { "color": [0.50, 0.51, 0.54], "metallic": 0.0, "roughness": 0.88 }
+  },
+
+  "objects": [
+    { "primitive": "plane", "material": "floor", "scale": [220, 1, 220], "grid": true },
+
+    "Two Khronos sample models, for the maps rather than the geometry. Both are",
+    "downloaded rather than committed - configure with -DVSD_SAMPLE_MODELS=ON,",
+    "or drop the .glb files into assets/models/gltf yourself.",
+
+    "DamagedHelmet: one material carrying all five maps, on one 15k-triangle",
+    "mesh. Its colour lives entirely in its base colour texture, so this is also",
+    "the scene that says whether the sRGB decode is happening.",
+    { "model": "../models/gltf/DamagedHelmet.glb", "position": [-7.5, 10, 11],
+      "rotation": [0, 120, 0], "scale": [9, 9, 9] },
+
+    "ChronographWatch: twelve materials of which eight carry maps, the band and",
+    "the clasp reading their baked occlusion off TEXCOORD_1 while everything",
+    "else reads TEXCOORD_0, KHR_texture_transform on the backplate and clasp,",
+    "and a glass face that is transparent through KHR_materials_transmission -",
+    "textured and transparent at once, which is the pair worth testing.",
+    { "model": "../models/gltf/ChronographWatch.glb", "position": [7.5, 8, -11],
+      "rotation": [0, 25, 0], "scale": [4.5, 4.5, 4.5] }
+  ]
+}

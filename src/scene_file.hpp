@@ -24,4 +24,9 @@ SceneDescription loadSceneFile(const std::string& path, uint32_t scatterCountOve
 // as given, then <assets>/scenes/<name>, with ".json" appended if absent.
 std::string resolveScenePath(const std::string& nameOrPath);
 
+// The .json files in whichever scenes directory resolveScenePath would search,
+// by bare name and sorted. Empty if none is found - the UI shows that rather
+// than pretending there is nothing to load.
+std::vector<std::string> availableSceneNames();
+
 }  // namespace vsd

@@ -1,6 +1,8 @@
 #include "app.hpp"
 #include "config.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -27,7 +29,20 @@ void printUsage(const char* program) {
         << "  --no-refraction           frosted materials do not blur the view through them\n"
         << "  --hdr                     present in an HDR colour space if the surface offers one\n"
         << "  --exposure N              linear exposure before the tonemap curve (default 1)\n"
+        << "  --no-ui                   do not draw the ImGui panel\n"
+        << "  --animation-time N        hold the glTF animation clock at N seconds\n"
         << "  --frost-radius N          scatter width at full frosting, in shadow texels\n"
+        << "  --dof                     start with depth of field on\n"
+        << "  --no-dof                  build no depth of field at all\n"
+        << "  --dof-standby             build depth of field, start with it off\n"
+        << "  --dof-force-passes        run the blur passes even when nothing blurs\n"
+        << "  --dof-cycle N             toggle depth of field every N frames\n"
+        << "  --focus-distance M        manual focus at M metres (default: autofocus)\n"
+        << "  --aperture N              f-number, 0.95 to 22     (default 2.8)\n"
+        << "  --sensor-height MM        sensor format, 1 to 2000 (default 1200, a miniature)\n"
+        << "  --max-blur PX             blur radius cap, 0 to 48 (default 24)\n"
+        << "  --blades N                aperture blades, 0 = circular or 3 to 9\n"
+        << "  --dof-debug N             0 final, 1 CoC, 2 near, 3 behind, 4 tiles, 5 focus\n"
         << "  --depth-prepass      add a depth-only subpass before shading\n"
         << "  --stats              report average GPU time per pass on exit\n"
         << "  --no-vsync           prefer IMMEDIATE present mode\n"
@@ -76,6 +91,7 @@ int main(int argc, char** argv) {
     config.validation = true;
 #endif
 
+    bool dofCycleGiven = false;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         std::string       value;
@@ -115,6 +131,10 @@ int main(int argc, char** argv) {
         } else if (arg == "--screenshot") {
             if (!nextValue(argc, argv, i, arg.c_str(), value)) return 1;
             config.screenshotPath = value;
+        } else if (arg == "--animation-time") {
+            if (!floatOption(config.animationTime)) return 1;
+        } else if (arg == "--no-ui") {
+            config.ui = false;
         } else if (arg == "--hdr") {
             config.hdrOutput = true;
         } else if (arg == "--exposure") {
@@ -129,6 +149,38 @@ int main(int argc, char** argv) {
             config.transparentShadows = false;
         } else if (arg == "--no-multiview") {
             config.multiview = false;
+        } else if (arg == "--dof") {
+            config.dof.enabled = true;
+        } else if (arg == "--no-dof") {
+            config.noDof = true;
+        } else if (arg == "--dof-standby") {
+            config.dofStandby = true;
+        } else if (arg == "--dof-force-passes") {
+            config.dofForcePasses = true;
+        } else if (arg == "--dof-cycle") {
+            // The int fields are what ImGui edits; parse through the unsigned
+            // helper the same way --frames does.
+            uint32_t frames = 0;
+            if (!uintOption(frames)) return 1;
+            config.dofCycle = static_cast<int>(std::min(frames, uint32_t{1u << 30}));
+            dofCycleGiven   = true;
+        } else if (arg == "--focus-distance") {
+            if (!floatOption(config.dof.focusDistance)) return 1;
+            config.dof.autofocus = false;
+        } else if (arg == "--aperture") {
+            if (!floatOption(config.dof.fNumber)) return 1;
+        } else if (arg == "--sensor-height") {
+            if (!floatOption(config.dof.sensorHeightMm)) return 1;
+        } else if (arg == "--max-blur") {
+            if (!floatOption(config.dof.maxBlurPx)) return 1;
+        } else if (arg == "--blades") {
+            uint32_t blades = 0;
+            if (!uintOption(blades)) return 1;
+            config.dof.blades = static_cast<int>(std::min(blades, uint32_t{1000}));
+        } else if (arg == "--dof-debug") {
+            uint32_t view = 0;
+            if (!uintOption(view)) return 1;
+            config.dof.debugView = static_cast<int>(std::min(view, uint32_t{1000}));
         } else if (arg == "--depth-prepass") {
             config.depthPrepass = true;
         } else if (arg == "--no-depth-prepass") {
@@ -162,6 +214,48 @@ int main(int argc, char** argv) {
         std::cerr << "error: --exposure must be greater than 0 and at most 64 (got "
                   << config.exposure << ")\n";
         return 1;
+    }
+    if (dofCycleGiven && config.dofCycle <= 0) {
+        std::cerr << "error: --dof-cycle must be at least 1\n";
+        return 1;
+    }
+    // Negated comparisons so a NaN fails them too.
+    if (!(config.dof.focusDistance > 0.0f) || !std::isfinite(config.dof.focusDistance)) {
+        std::cerr << "error: --focus-distance must be a positive number of metres (got "
+                  << config.dof.focusDistance << ")\n";
+        return 1;
+    }
+    if (!(config.dof.fNumber >= 0.95f && config.dof.fNumber <= 22.0f)) {
+        std::cerr << "error: --aperture must be between 0.95 and 22 (got " << config.dof.fNumber
+                  << ")\n";
+        return 1;
+    }
+    if (!(config.dof.sensorHeightMm >= 1.0f && config.dof.sensorHeightMm <= 2000.0f)) {
+        std::cerr << "error: --sensor-height must be between 1 and 2000 mm (got "
+                  << config.dof.sensorHeightMm << ")\n";
+        return 1;
+    }
+    if (!(config.dof.maxBlurPx >= 0.0f && config.dof.maxBlurPx <= vsd::kDofMaxRadiusPx)) {
+        std::cerr << "error: --max-blur must be between 0 and " << vsd::kDofMaxRadiusPx
+                  << " pixels (got " << config.dof.maxBlurPx << ")\n";
+        return 1;
+    }
+    if (config.dof.blades != 0 && (config.dof.blades < 3 || config.dof.blades > 9)) {
+        std::cerr << "error: --blades must be 0 (circular) or 3 to 9 (got " << config.dof.blades
+                  << ")\n";
+        return 1;
+    }
+    if (config.dof.debugView < 0 || config.dof.debugView > 5) {
+        std::cerr << "error: --dof-debug must be 0 to 5 (got " << config.dof.debugView << ")\n";
+        return 1;
+    }
+    if (config.noDof && (config.dof.enabled || config.dofStandby || config.dofForcePasses ||
+                         config.dofCycle > 0)) {
+        std::cerr << "note: --no-dof overrides the other depth-of-field options\n";
+        config.dof.enabled = false;
+        config.dofStandby = false;
+        config.dofForcePasses = false;
+        config.dofCycle = 0;
     }
     // A screenshot needs a frame budget so we know which frame to capture.
     if (!config.screenshotPath.empty() && config.frameLimit <= 0) {
