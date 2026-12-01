@@ -1,0 +1,26 @@
+{
+  "name": "Profiling: frosted transparent object count",
+
+  "materials": {
+    "floor": { "color": [0.40, 0.41, 0.43], "metallic": 0.0, "roughness": 0.85 },
+    "cyan":  { "color": [0.55, 0.85, 0.95], "metallic": 0.0, "roughness": 0.10, "transparency": 0.70, "blur": 0.8 },
+    "amber": { "color": [0.95, 0.62, 0.16], "metallic": 0.0, "roughness": 0.25, "transparency": 0.55, "blur": 0.8 },
+    "rose":  { "color": [0.95, 0.45, 0.60], "metallic": 0.0, "roughness": 0.20, "transparency": 0.60, "blur": 0.8 }
+  },
+
+  "objects": [
+    "Used by scripts/perf/bench.py. The same scatter as perf-objects - seed, area",
+    "and scale - but every box is frosted glass (blur > 0), which adds to the clear-glass",
+    "cost the scatter channel in the shadow pass, its mip chain, and the",
+    "refraction pass that blurs the view through each pane.",
+
+    { "primitive": "plane", "material": "floor", "scale": [260, 1, 260], "grid": true }
+  ],
+
+  "scatter": [
+    { "primitive": "box", "count": 100, "seed": 4242, "area": 110,
+      "materials": ["cyan", "amber", "rose"],
+      "randomYaw": true, "sitOnGround": true,
+      "scale": { "min": [0.8, 0.8, 0.8], "max": [3.0, 6.0, 3.0] } }
+  ]
+}

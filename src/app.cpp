@@ -41,13 +41,20 @@ struct LightPath {
 // times it: three lights reaching a surface from three directions already
 // flatten the shading, and matching the old per-light brightness washed the
 // scene out and left almost nothing fully shadowed.
-constexpr LightPath kLightPaths[kLightCount] = {
+constexpr LightPath kLightPaths[kMaxLights] = {
     // Warm key light, the closest thing to the original single lamp.
     {0.35f, 30.0f, 30.0f, 18.0f, 6.0f, 0.0f, 1.3f, 0.70f, {1.00f, 0.90f, 0.78f}, 4.2f},
     // Cool fill, sweeping the other way and lower.
     {0.27f, 38.0f, 22.0f, 13.0f, 4.0f, 2.1f, 0.8f, 1.10f, {0.42f, 0.62f, 1.00f}, 2.6f},
     // A green accent, faster and tighter.
     {0.46f, 22.0f, 34.0f, 21.0f, 7.0f, 4.2f, 1.7f, 0.55f, {0.40f, 1.00f, 0.55f}, 2.2f},
+    // The rest only exist for --lights: the profiling sweeps add them one at a
+    // time, and the default scene never shows them. Same recipe, new phases.
+    {0.31f, 26.0f, 40.0f, 16.0f, 5.0f, 1.0f, 1.1f, 0.90f, {1.00f, 0.55f, 0.35f}, 2.0f},
+    {0.39f, 42.0f, 18.0f, 19.0f, 6.0f, 3.3f, 0.7f, 1.30f, {0.75f, 0.45f, 1.00f}, 2.0f},
+    {0.24f, 18.0f, 28.0f, 14.0f, 4.0f, 5.1f, 1.5f, 0.65f, {1.00f, 0.95f, 0.45f}, 2.0f},
+    {0.43f, 34.0f, 36.0f, 22.0f, 6.0f, 0.6f, 0.9f, 1.20f, {0.45f, 0.95f, 1.00f}, 2.0f},
+    {0.29f, 40.0f, 26.0f, 17.0f, 5.0f, 2.7f, 1.4f, 0.80f, {1.00f, 0.50f, 0.75f}, 2.0f},
 };
 
 // Fixed timestep when a frame budget is set, so --screenshot is reproducible.
@@ -283,8 +290,10 @@ void App::loadScene(const std::string& nameOrPath) {
               << (renderer_->usesDepthPrepass() ? "depth-only prepass, then shading"
                                                 : "single pass, no prepass")
               << "\n"
-              << "Lights:   " << kLightCount << " animated point lights, each casting shadows\n"
-              << "Shadows:  " << config_.shadowSize << "^2 cubemap x " << kLightCount << ", "
+              << "Lights:   " << config_.lightCount << " animated point lights, "
+              << config_.shadowLightCount << " casting shadows\n"
+              << "Shadows:  " << config_.shadowSize << "^2 cubemap x " << config_.shadowLightCount
+              << ", "
               << (renderer_->usesMultiview()
                       ? "1 multiview pass for every light and face"
                       : "one pass per light per face")
@@ -894,6 +903,13 @@ void App::run() {
 
     const bool fixedStep = config_.frameLimit > 0;
 
+    // Steady-state frame time for --stats: wall clock from the end of a short
+    // warm-up (pipeline first use, the first uploads) to the last frame, so it
+    // includes neither process start-up nor scene building.
+    constexpr int kStatsWarmupFrames = 30;
+    Clock::time_point steadyStart{};
+    int               steadyFrames = 0;
+
     while (!glfwWindowShouldClose(window_)) {
         glfwPollEvents();
 
@@ -954,7 +970,7 @@ void App::run() {
         frameContext.exposure         = exposure_;
         frameContext.animationTime    = animationTime_;
         frameContext.dof              = dof_;
-        for (uint32_t light = 0; light < kLightCount; ++light) {
+        for (uint32_t light = 0; light < config_.lightCount; ++light) {
             frameContext.lights[light].position  = lightPosition(light);
             frameContext.lights[light].color     = kLightPaths[light].color;
             frameContext.lights[light].intensity = kLightPaths[light].intensity;
@@ -969,6 +985,8 @@ void App::run() {
         renderer_->drawFrame(frameContext);
 
         ++frameIndex;
+        if (frameIndex == kStatsWarmupFrames) steadyStart = Clock::now();
+        if (frameIndex > kStatsWarmupFrames) ++steadyFrames;
         ++framesThisSecond;
         if (std::chrono::duration<float>(now - titleTimestamp).count() >= 0.25f) {
             const float elapsed = std::chrono::duration<float>(now - titleTimestamp).count();
@@ -981,6 +999,7 @@ void App::run() {
     }
 
     device_->waitIdle();
+    const auto steadyEnd = Clock::now();
 
     if (config_.stats) {
         const Renderer::GpuTimings timings = renderer_->gpuTimings();
@@ -1002,6 +1021,13 @@ void App::run() {
             }
             std::printf("  total        %7.3f ms\n",
                         timings.shadowMs + timings.sceneMs + timings.dofMs);
+        }
+        if (steadyFrames > 0) {
+            const double ms =
+                std::chrono::duration<double, std::milli>(steadyEnd - steadyStart).count();
+            std::printf("\nFrame time (wall clock, frames %d-%d): %.3f ms\n",
+                        kStatsWarmupFrames + 1, kStatsWarmupFrames + steadyFrames,
+                        ms / steadyFrames);
         }
     }
 }

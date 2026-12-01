@@ -1,0 +1,73 @@
+sweep,series,x,shadow_ms,scene_ms,gpu_ms,frame_ms,frame_ms_min,frame_ms_max,instances,triangles,fallback,repeat,args
+objects,opaque boxes,100,0.1130,0.9830,1.0960,1.1573,1.1072,1.2520,101,1214,False,20,--scene perf-objects --boxes 100
+objects,opaque boxes,300,0.1140,1.0030,1.1170,1.1857,1.0696,1.2886,301,3614,False,19,--scene perf-objects --boxes 300
+objects,opaque boxes,1000,0.1660,1.0680,1.2340,1.3079,1.2764,1.4008,1001,12014,False,18,--scene perf-objects --boxes 1000
+objects,opaque boxes,3000,0.4370,1.0390,1.4760,1.5606,1.4894,1.6755,3001,36014,False,13,--scene perf-objects --boxes 3000
+objects,opaque boxes,10000,1.2740,1.0390,2.3130,2.4000,2.2724,2.6443,10001,120014,False,7,--scene perf-objects --boxes 10000
+objects,opaque boxes,30000,3.7460,1.2070,4.9550,4.9535,4.8805,5.2123,30001,360014,False,4,--scene perf-objects --boxes 30000
+objects,opaque boxes,100000,12.8040,1.6100,14.3740,14.3125,14.0365,14.6465,100001,1200014,False,2,--scene perf-objects --boxes 100000
+lights,no shadows,1,0.0330,0.1800,0.2130,0.2422,0.2273,0.2766,1101,242414,False,40,--scene perf-lights --lights 1 --shadow-lights 0
+lights,no shadows,2,0.0340,0.2290,0.2630,0.2987,0.2407,0.3291,1101,242414,False,43,--scene perf-lights --lights 2 --shadow-lights 0
+lights,no shadows,3,0.0350,0.2760,0.3110,0.3466,0.2888,0.3800,1101,242414,False,32,--scene perf-lights --lights 3 --shadow-lights 0
+lights,no shadows,4,0.0340,0.3200,0.3540,0.3950,0.3522,0.4387,1101,242414,False,33,--scene perf-lights --lights 4 --shadow-lights 0
+lights,no shadows,5,0.0340,0.3670,0.4020,0.4459,0.3820,0.4880,1101,242414,False,32,--scene perf-lights --lights 5 --shadow-lights 0
+lights,no shadows,6,0.0350,0.4170,0.4510,0.4905,0.4562,0.5408,1101,242414,False,37,--scene perf-lights --lights 6 --shadow-lights 0
+lights,no shadows,7,0.0340,0.4610,0.4950,0.5374,0.4822,0.6242,1101,242414,False,29,--scene perf-lights --lights 7 --shadow-lights 0
+lights,no shadows,8,0.0350,0.5140,0.5490,0.5888,0.5404,0.6481,1101,242414,False,35,--scene perf-lights --lights 8 --shadow-lights 0
+shadow_lights,multiview (6 passes per light past 5),0,0.0340,0.5100,0.5440,0.5853,0.5307,0.6400,1101,242414,False,31,--scene perf-lights --lights 8 --shadow-lights 0
+shadow_lights,6 passes per light,0,0.1220,0.5240,0.6810,0.8161,0.6823,0.8832,1101,242414,False,26,--scene perf-lights --lights 8 --shadow-lights 0 --no-multiview
+shadow_lights,multiview (6 passes per light past 5),1,0.4900,0.8370,1.3260,1.3638,1.1732,1.8694,1101,242414,False,17,--scene perf-lights --lights 8 --shadow-lights 1
+shadow_lights,6 passes per light,1,0.3900,0.8160,1.2060,1.3102,1.1450,1.6012,1101,242414,False,18,--scene perf-lights --lights 8 --shadow-lights 1 --no-multiview
+shadow_lights,multiview (6 passes per light past 5),2,0.9470,1.0760,2.0240,2.0786,1.8675,2.2136,1101,242414,False,10,--scene perf-lights --lights 8 --shadow-lights 2
+shadow_lights,6 passes per light,2,0.7580,1.0580,1.8150,2.0056,1.8718,2.1666,1101,242414,False,10,--scene perf-lights --lights 8 --shadow-lights 2 --no-multiview
+shadow_lights,multiview (6 passes per light past 5),3,1.3940,1.3720,2.7660,2.8755,2.6533,3.0595,1101,242414,False,6,--scene perf-lights --lights 8 --shadow-lights 3
+shadow_lights,6 passes per light,3,1.1400,1.3660,2.5130,2.7541,2.5639,2.9936,1101,242414,False,7,--scene perf-lights --lights 8 --shadow-lights 3 --no-multiview
+shadow_lights,multiview (6 passes per light past 5),4,1.8720,1.6750,3.5470,3.6600,3.4050,3.9558,1101,242414,False,5,--scene perf-lights --lights 8 --shadow-lights 4
+shadow_lights,6 passes per light,4,1.5030,1.6610,3.1640,3.4603,3.2257,3.8907,1101,242414,False,6,--scene perf-lights --lights 8 --shadow-lights 4 --no-multiview
+shadow_lights,multiview (6 passes per light past 5),5,2.3330,1.9210,4.2540,4.3277,4.0758,4.8303,1101,242414,False,4,--scene perf-lights --lights 8 --shadow-lights 5
+shadow_lights,6 passes per light,5,1.8610,1.9250,3.7870,4.2470,4.0956,4.6788,1101,242414,False,5,--scene perf-lights --lights 8 --shadow-lights 5 --no-multiview
+shadow_lights,multiview (6 passes per light past 5),6,2.1730,2.2160,4.3890,4.9452,4.7953,5.5900,1101,242414,True,4,--scene perf-lights --lights 8 --shadow-lights 6
+shadow_lights,6 passes per light,6,2.1740,2.2330,4.4070,5.0367,4.8680,5.5960,1101,242414,False,4,--scene perf-lights --lights 8 --shadow-lights 6 --no-multiview
+shadow_lights,multiview (6 passes per light past 5),7,2.6550,2.5630,5.2180,5.7523,5.4345,6.4763,1101,242414,True,4,--scene perf-lights --lights 8 --shadow-lights 7
+shadow_lights,6 passes per light,7,2.6610,2.5690,5.2300,5.7315,5.6660,6.4130,1101,242414,False,4,--scene perf-lights --lights 8 --shadow-lights 7 --no-multiview
+shadow_lights,multiview (6 passes per light past 5),8,2.9540,2.8710,5.8260,6.8020,6.2757,7.1440,1101,242414,True,3,--scene perf-lights --lights 8 --shadow-lights 8
+shadow_lights,6 passes per light,8,2.9980,2.8440,5.8420,6.4135,5.9028,8.7547,1101,242414,False,4,--scene perf-lights --lights 8 --shadow-lights 8 --no-multiview
+transparent,clear glass,1,0.1130,1.0040,1.1160,1.1700,0.9187,1.7810,2,26,False,23,--scene perf-transparent --boxes 1
+transparent,frosted glass,1,0.3900,1.0930,1.4790,1.7325,1.6887,2.3497,2,26,False,16,--scene perf-frosted --boxes 1
+transparent,opaque (reference),1,0.1130,0.9960,1.1090,1.1586,1.0238,1.2618,2,26,False,22,--scene perf-objects --boxes 1
+transparent,clear glass,10,0.1160,1.0140,1.1290,1.1666,1.0421,1.6867,11,134,False,22,--scene perf-transparent --boxes 10
+transparent,frosted glass,10,0.3810,1.1160,1.4980,1.8101,1.7117,1.8299,11,134,False,14,--scene perf-frosted --boxes 10
+transparent,opaque (reference),10,0.1120,0.9780,1.0910,1.1398,1.0220,1.1928,11,134,False,22,--scene perf-objects --boxes 10
+transparent,clear glass,30,0.1090,0.9830,1.0910,1.1702,1.0596,1.3438,31,374,False,20,--scene perf-transparent --boxes 30
+transparent,frosted glass,30,0.3910,1.1170,1.5090,1.7989,1.7228,1.8155,31,374,False,16,--scene perf-frosted --boxes 30
+transparent,opaque (reference),30,0.1110,0.9790,1.0890,1.1361,1.0131,1.2232,31,374,False,23,--scene perf-objects --boxes 30
+transparent,clear glass,100,0.1120,1.0290,1.1410,1.1914,1.0666,1.3643,101,1214,False,22,--scene perf-transparent --boxes 100
+transparent,frosted glass,100,0.3980,1.1570,1.5550,1.8537,1.7763,2.3867,101,1214,False,15,--scene perf-frosted --boxes 100
+transparent,opaque (reference),100,0.1100,0.9650,1.0740,1.1093,1.0147,1.5599,101,1214,False,23,--scene perf-objects --boxes 100
+transparent,clear glass,300,0.1170,1.1460,1.2630,1.3536,1.2180,2.2376,301,3614,False,18,--scene perf-transparent --boxes 300
+transparent,frosted glass,300,0.3840,1.3200,1.7040,2.0064,1.9635,2.9816,301,3614,False,14,--scene perf-frosted --boxes 300
+transparent,opaque (reference),300,0.1140,1.0090,1.1230,1.1750,1.0703,1.7984,301,3614,False,22,--scene perf-objects --boxes 300
+transparent,clear glass,1000,0.1600,1.5510,1.7110,1.9201,1.7345,3.0208,1001,12014,False,13,--scene perf-transparent --boxes 1000
+transparent,frosted glass,1000,0.4460,1.8630,2.3090,2.6779,2.4657,3.9857,1001,12014,False,10,--scene perf-frosted --boxes 1000
+transparent,opaque (reference),1000,0.1640,1.0580,1.2220,1.2775,1.1662,2.0963,1001,12014,False,18,--scene perf-objects --boxes 1000
+transparent,clear glass,3000,0.4440,2.8560,3.2990,3.8056,3.3567,5.5360,3001,36014,False,7,--scene perf-transparent --boxes 3000
+transparent,frosted glass,3000,0.5230,3.4230,3.9470,4.7718,4.3878,6.8176,3001,36014,False,5,--scene perf-frosted --boxes 3000
+transparent,opaque (reference),3000,0.4300,1.0290,1.4600,1.5203,1.3831,2.3077,3001,36014,False,16,--scene perf-objects --boxes 3000
+materials,scene-file materials (untextured),1,0.1700,1.1110,1.2810,1.3198,1.1846,1.9433,1025,12302,False,19,--scene build/perf/materials-scatter-1.json
+materials,"glTF materials, untextured",1,0.1740,1.1040,1.2810,1.3376,1.1977,2.0408,2,12302,False,18,--scene build/perf/materials-plain-1.json
+materials,"glTF materials, textured",1,0.1770,1.1290,1.3060,1.3656,1.2181,2.0462,2,12302,False,18,--scene build/perf/materials-textured-1.json
+materials,scene-file materials (untextured),4,0.1670,1.0830,1.2490,1.3077,1.1789,1.9243,1025,12302,False,19,--scene build/perf/materials-scatter-4.json
+materials,"glTF materials, untextured",4,0.1670,1.1030,1.2700,1.3279,1.2008,2.0289,5,12302,False,19,--scene build/perf/materials-plain-4.json
+materials,"glTF materials, textured",4,0.1670,1.1120,1.2800,1.3415,1.2263,2.1099,5,12302,False,18,--scene build/perf/materials-textured-4.json
+materials,scene-file materials (untextured),16,0.1680,1.0840,1.2520,1.3204,1.2237,1.8747,1025,12302,False,19,--scene build/perf/materials-scatter-16.json
+materials,"glTF materials, untextured",16,0.1670,1.1010,1.2690,1.3054,1.1959,2.1225,17,12302,False,19,--scene build/perf/materials-plain-16.json
+materials,"glTF materials, textured",16,0.1680,1.1280,1.2960,1.3729,1.2106,2.2584,17,12302,False,19,--scene build/perf/materials-textured-16.json
+materials,scene-file materials (untextured),64,0.1650,1.0900,1.2550,1.3047,1.1972,2.0834,1025,12302,False,20,--scene build/perf/materials-scatter-64.json
+materials,"glTF materials, untextured",64,0.1740,1.0720,1.2460,1.3076,1.2015,2.0110,65,12302,False,19,--scene build/perf/materials-plain-64.json
+materials,"glTF materials, textured",64,0.1760,1.1040,1.2800,1.3428,1.2067,2.2548,65,12302,False,19,--scene build/perf/materials-textured-64.json
+materials,scene-file materials (untextured),256,0.1670,1.0970,1.2640,1.3296,1.2154,2.1742,1025,12302,False,20,--scene build/perf/materials-scatter-256.json
+materials,"glTF materials, untextured",256,0.1720,1.0720,1.2430,1.4077,1.2234,2.1064,257,12302,False,19,--scene build/perf/materials-plain-256.json
+materials,"glTF materials, textured",256,0.1750,1.1080,1.2830,1.4286,1.2687,2.0465,257,12302,False,20,--scene build/perf/materials-textured-256.json
+materials,scene-file materials (untextured),1024,0.1660,1.0880,1.2540,1.3204,1.1723,1.8985,1025,12302,False,20,--scene build/perf/materials-scatter-1024.json
+materials,"glTF materials, untextured",1024,0.2030,1.0000,1.2030,1.6372,1.3731,1.6525,1025,12302,False,17,--scene build/perf/materials-plain-1024.json
+materials,"glTF materials, textured",1024,0.1990,1.0300,1.2290,1.5784,1.4057,1.7615,1025,12302,False,15,--scene build/perf/materials-textured-1024.json

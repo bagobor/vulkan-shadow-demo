@@ -61,9 +61,9 @@ constexpr VkShaderStageFlags kGraphicsStages =
     VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
 // All six cube faces in one pass.
-// One bit per view: kLightCount lights x six faces, rendered together.
-constexpr uint32_t kAllFacesViewMask = (1u << (kLightCount * 6)) - 1u;
-static_assert(kLightCount * 6 <= 32, "the multiview mask is 32 bits wide");
+// One bit per view, so at most 32 views - five lights' worth of cube faces -
+// can share a multiview pass.
+constexpr uint32_t kMaxMultiviewViews = 32;
 
 VkSampleCountFlagBits toSampleCount(uint32_t samples) {
     switch (samples) {
@@ -229,20 +229,27 @@ Renderer::Renderer(const Device& device, Swapchain& swapchain, const Config& con
       scene_(std::move(scene)) {
     // The multiview variant of the module is only usable where the device
     // supports the feature, since OpCapability MultiView is module-wide.
+    shadowViewCount_ = std::max(config_.shadowLightCount, 1u) * kCubeFaceCount;
     const bool deviceHasMultiview = device_.multiviewSupported() &&
-                                    device_.maxMultiviewViewCount() >= kShadowViewCount;
+                                    device_.maxMultiviewViewCount() >= kCubeFaceCount;
+    // Whether this many views fit one multiview pass at all.
+    const bool viewsFitMultiview =
+        shadowViewCount_ <= std::min(kMaxMultiviewViews, device_.maxMultiviewViewCount());
     shaders_ = std::make_unique<ShaderCatalog>(
         device_, shaderDirectory() + (deviceHasMultiview ? "/demo.spv" : "/demo_single.spv"));
 
     // Stage-aware: a module missing the multiview vertex entry point still
     // registers the technique name through the shared fragment stage.
-    useMultiview_ = config_.multiview && deviceHasMultiview &&
+    useMultiview_ = config_.multiview && deviceHasMultiview && viewsFitMultiview &&
                     shaders_->hasTechnique(kShadowMultiviewTechnique, kGraphicsStages);
     useDepthPrepass_ =
         config_.depthPrepass && shaders_->hasTechnique(kDepthTechnique, VK_SHADER_STAGE_VERTEX_BIT);
     timestampsEnabled_ = device_.timestampsSupported() && device_.timestampPeriodNs() > 0.0f;
     if (config_.multiview && !useMultiview_) {
-        std::cerr << "note: multiview unavailable, falling back to one pass per cube face\n";
+        std::cerr << (deviceHasMultiview && !viewsFitMultiview
+                          ? "note: too many shadow views for one multiview pass, "
+                            "falling back to one pass per cube face\n"
+                          : "note: multiview unavailable, falling back to one pass per cube face\n");
     }
     pickFormats();
     createRenderPasses();
@@ -1055,8 +1062,10 @@ void Renderer::createRenderPasses() {
     // With multiview the single subpass is broadcast to all six views, so one
     // begin/draw replaces six. Correlating the views tells the driver they can
     // be rendered together.
-    const uint32_t viewMask        = kAllFacesViewMask;
-    const uint32_t correlationMask = kAllFacesViewMask;
+    const uint32_t allViews =
+        shadowViewCount_ >= 32 ? ~0u : (1u << shadowViewCount_) - 1u;
+    const uint32_t viewMask        = allViews;
+    const uint32_t correlationMask = allViews;
     VkRenderPassMultiviewCreateInfo multiviewInfo{
         VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO};
     multiviewInfo.subpassCount         = 1;
@@ -1143,12 +1152,12 @@ void Renderer::createShadowResources() {
 
         frame.shadow.color = device_.createImage(
             extent, shadowColorFormat_, VK_IMAGE_TILING_OPTIMAL, cubeUsage,
-            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, kShadowViewCount, VK_SAMPLE_COUNT_1_BIT,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, shadowViewCount_, VK_SAMPLE_COUNT_1_BIT,
             VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, shadowMipLevels_);
 
         // Multiview gives every view its own depth slice, so the depth image
         // needs six layers there; the per-face path reuses a single one.
-        const uint32_t depthLayers = useMultiview_ ? kShadowViewCount : 1;
+        const uint32_t depthLayers = useMultiview_ ? shadowViewCount_ : 1;
         frame.shadow.depth = device_.createImage(
             extent, depthFormat_, VK_IMAGE_TILING_OPTIMAL,
             VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
@@ -1161,19 +1170,19 @@ void Renderer::createShadowResources() {
         // A cube view, for sampling in the scene pass.
         frame.shadow.cubeView = device_.createImageView(
             frame.shadow.color.handle, shadowColorFormat_, VK_IMAGE_ASPECT_COLOR_BIT,
-            VK_IMAGE_VIEW_TYPE_CUBE_ARRAY, 0, kShadowViewCount, 0, shadowMipLevels_);
+            VK_IMAGE_VIEW_TYPE_CUBE_ARRAY, 0, shadowViewCount_, 0, shadowMipLevels_);
 
         if (useScatter_) {
             frame.shadow.scatter = device_.createImage(
                 extent, shadowScatterFormat_, VK_IMAGE_TILING_OPTIMAL, cubeUsage,
-                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, kShadowViewCount, VK_SAMPLE_COUNT_1_BIT,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, shadowViewCount_, VK_SAMPLE_COUNT_1_BIT,
                 VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, shadowMipLevels_);
             // Mipped for the same reason, and it does double duty: a coarse
             // level is already the dilation, so "is there frosting near here"
             // costs one fetch instead of a ring of MAX taps.
             frame.shadow.scatterCubeView = device_.createImageView(
                 frame.shadow.scatter.handle, shadowScatterFormat_, VK_IMAGE_ASPECT_COLOR_BIT,
-                VK_IMAGE_VIEW_TYPE_CUBE_ARRAY, 0, kShadowViewCount, 0, shadowMipLevels_);
+                VK_IMAGE_VIEW_TYPE_CUBE_ARRAY, 0, shadowViewCount_, 0, shadowMipLevels_);
         }
 
         if (useMultiview_) {
@@ -1181,7 +1190,7 @@ void Renderer::createShadowResources() {
             // be 1: the view mask, not this field, drives the layer count.
             frame.shadow.colorArrayView = device_.createImageView(
                 frame.shadow.color.handle, shadowColorFormat_, VK_IMAGE_ASPECT_COLOR_BIT,
-                VK_IMAGE_VIEW_TYPE_2D_ARRAY, 0, kShadowViewCount);
+                VK_IMAGE_VIEW_TYPE_2D_ARRAY, 0, shadowViewCount_);
 
             std::vector<VkImageView> views{frame.shadow.colorArrayView,
                                            frame.shadow.depth.view};
@@ -1189,7 +1198,7 @@ void Renderer::createShadowResources() {
                 frame.shadow.scatterArrayView = device_.createImageView(
                     frame.shadow.scatter.handle, shadowScatterFormat_,
                     VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_VIEW_TYPE_2D_ARRAY, 0,
-                    kShadowViewCount);
+                    shadowViewCount_);
                 views.push_back(frame.shadow.scatterArrayView);
             }
             VkFramebufferCreateInfo info{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
@@ -1203,7 +1212,7 @@ void Renderer::createShadowResources() {
                                          &frame.shadow.layeredFramebuffer));
         } else {
             // Six single-layer 2D views, one framebuffer each.
-            for (uint32_t face = 0; face < kShadowViewCount; ++face) {
+            for (uint32_t face = 0; face < shadowViewCount_; ++face) {
                 frame.shadow.faceViews[face] = device_.createImageView(
                     frame.shadow.color.handle, shadowColorFormat_, VK_IMAGE_ASPECT_COLOR_BIT,
                     VK_IMAGE_VIEW_TYPE_2D, face, 1);
@@ -2222,7 +2231,7 @@ void Renderer::createFrameResources() {
         }
 
         frame.lightMarker = device_.createBuffer(
-            sizeof(InstanceData) * kLightCount, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+            sizeof(InstanceData) * kMaxLights, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
         // Transparent instances are re-sorted against the camera every frame,
         // so they live in host-visible memory rather than being uploaded once.
@@ -2619,11 +2628,13 @@ void Renderer::updateUniforms(FrameResources& frame, const FrameContext& frameCo
     uniforms.view       = frameContext.view;
     uniforms.proj       = frameContext.proj;
     uniforms.cameraPos  = glm::vec4(frameContext.cameraPos, 1.0f);
-    for (uint32_t light = 0; light < kLightCount; ++light) {
+    for (uint32_t light = 0; light < config_.lightCount; ++light) {
         const LightState& state = frameContext.lights[light];
         uniforms.lightPos[light]   = glm::vec4(state.position, config_.shadowFar);
         uniforms.lightColor[light] = glm::vec4(state.color, state.intensity);
     }
+    uniforms.lights = glm::vec4(static_cast<float>(config_.lightCount),
+                                static_cast<float>(config_.shadowLightCount), 0.0f, 0.0f);
     uniforms.ambient    = glm::vec4(frameContext.ambientColor, frameContext.ambientIntensity);
     uniforms.fog        = glm::vec4(kSkyColor, kFogDensity);
     uniforms.params     = glm::vec4(
@@ -2660,7 +2671,7 @@ void Renderer::updateUniforms(FrameResources& frame, const FrameContext& frameCo
         glm::perspective(glm::radians(90.0f), 1.0f, config_.shadowNear, config_.shadowFar);
 
     ShadowUniforms shadowUniforms{};
-    for (uint32_t light = 0; light < kLightCount; ++light) {
+    for (uint32_t light = 0; light < config_.shadowLightCount; ++light) {
         const glm::vec3 position = frameContext.lights[light].position;
         shadowUniforms.lightPos[light] = glm::vec4(position, config_.shadowFar);
         for (uint32_t face = 0; face < kCubeFaceCount; ++face) {
@@ -2698,8 +2709,8 @@ void Renderer::updateUniforms(FrameResources& frame, const FrameContext& frameCo
 
     // One little emissive cube sitting on each light, so a moving light is
     // visible rather than merely inferred from its shadows.
-    std::array<InstanceData, kLightCount> markers{};
-    for (uint32_t light = 0; light < kLightCount; ++light) {
+    std::array<InstanceData, kMaxLights> markers{};
+    for (uint32_t light = 0; light < config_.lightCount; ++light) {
         const LightState& state = frameContext.lights[light];
         markers[light].model =
             glm::scale(glm::translate(glm::mat4(1.0f), state.position),
@@ -2790,12 +2801,16 @@ void Renderer::recordShadowPass(VkCommandBuffer cmd, FrameResources& frame,
         vkCmdPushConstants(cmd, shadowPipelineLayout_, shadowPushStages_, 0, sizeof(push),
                            &push);
 
-        vkCmdBindIndexBuffer(cmd, indexBuffer_.handle, 0, VK_INDEX_TYPE_UINT32);
-        // The light marker is excluded - it surrounds the light itself.
-        recordOpaque(cmd, false);
-        // Then transparent casters, which need the opaque distance and depth to
-        // already be there.
-        recordShadowTransmittance(cmd);
+        // With no shadow-casting lights the pass only clears the one cube that
+        // keeps the descriptor valid; nothing ever samples it.
+        if (config_.shadowLightCount > 0) {
+            vkCmdBindIndexBuffer(cmd, indexBuffer_.handle, 0, VK_INDEX_TYPE_UINT32);
+            // The light marker is excluded - it surrounds the light itself.
+            recordOpaque(cmd, false);
+            // Then transparent casters, which need the opaque distance and depth
+            // to already be there.
+            recordShadowTransmittance(cmd);
+        }
 
         vkCmdEndRenderPass(cmd);
     };
@@ -2805,7 +2820,7 @@ void Renderer::recordShadowPass(VkCommandBuffer cmd, FrameResources& frame,
         // SV_ViewID to pick its matrix, so the push constant here is unused.
         recordFace(frame.shadow.layeredFramebuffer, 0);
     } else {
-        for (uint32_t view = 0; view < kShadowViewCount; ++view) {
+        for (uint32_t view = 0; view < shadowViewCount_; ++view) {
             recordFace(frame.shadow.framebuffers[view], view);
         }
     }
@@ -2861,8 +2876,8 @@ void Renderer::recordLightMarker(VkCommandBuffer cmd, FrameResources& frame) {
                             &materialSets_[0], 0, nullptr);
 
     const PrimitiveRange& range = scene_.meshes[meshIdFor(Primitive::Box)];
-    vkCmdDrawIndexed(cmd, range.indexCount, kLightCount, range.firstIndex, range.vertexOffset,
-                     0);
+    vkCmdDrawIndexed(cmd, range.indexCount, config_.lightCount, range.firstIndex,
+                     range.vertexOffset, 0);
 }
 
 void Renderer::recordTransparent(VkCommandBuffer cmd, FrameResources& frame) {
@@ -2944,7 +2959,7 @@ void Renderer::generateShadowMips(VkCommandBuffer cmd, FrameResources& frame) {
         info.subresourceRange.baseMipLevel   = level;
         info.subresourceRange.levelCount     = levelCount;
         info.subresourceRange.baseArrayLayer = 0;
-        info.subresourceRange.layerCount     = kShadowViewCount;
+        info.subresourceRange.layerCount     = shadowViewCount_;
         info.srcAccessMask                   = srcAccess;
         info.dstAccessMask                   = dstAccess;
         vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &info);
@@ -2976,9 +2991,9 @@ void Renderer::generateShadowMips(VkCommandBuffer cmd, FrameResources& frame) {
             // fetch over a much larger footprint, which aliases rather than
             // filters.
             VkImageBlit blit{};
-            blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level - 1, 0, kShadowViewCount};
+            blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level - 1, 0, shadowViewCount_};
             blit.srcOffsets[1]  = {width, height, 1};
-            blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, kShadowViewCount};
+            blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, shadowViewCount_};
             blit.dstOffsets[1]  = {nextWidth, nextHeight, 1};
             vkCmdBlitImage(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
@@ -3434,7 +3449,11 @@ void Renderer::collectTimestamps(FrameResources& frame) {
     if (result != VK_SUCCESS) return;  // VK_NOT_READY: skip this sample
 
     const double period = device_.timestampPeriodNs();
-    accumulatedShadowNs_ += static_cast<double>(ticks[1] - ticks[0]) * period;
+    // Shadow and scene per frame, not per --bench-repeat batch. The tonemap and
+    // depth of field are not repeated, so the scene figure slightly undercounts
+    // the tonemap; it is a fraction of a full-screen pass.
+    const double repeatedPeriod = period / static_cast<double>(config_.benchRepeat);
+    accumulatedShadowNs_ += static_cast<double>(ticks[1] - ticks[0]) * repeatedPeriod;
     // The scene figure has always included the tonemap. With depth of field
     // built, the DoF passes sit between the two and are counted separately.
     double sceneTicks = static_cast<double>(ticks[2] - ticks[1]);
@@ -3445,7 +3464,7 @@ void Renderer::collectTimestamps(FrameResources& frame) {
             ++dofSamples_;
         }
     }
-    accumulatedSceneNs_ += sceneTicks * period;
+    accumulatedSceneNs_ += sceneTicks * repeatedPeriod;
     ++timestampSamples_;
 }
 
@@ -3514,7 +3533,12 @@ void Renderer::drawFrame(const FrameContext& frameContext) {
                             frame.timestampPool, 0);
     }
 
-    recordShadowPass(frame.commandBuffer, frame, frameContext);
+    // --bench-repeat: the same work again, back to back. All shadow passes
+    // first and then all scene passes, so the stamp between them still splits
+    // the two. Each repetition clears and redraws its targets, so the image is
+    // the same as with one.
+    const uint32_t repeat = config_.benchRepeat;
+    for (uint32_t r = 0; r < repeat; ++r) recordShadowPass(frame.commandBuffer, frame, frameContext);
 
     const auto stamp = [&](uint32_t query) {
         if (!timestampsEnabled_) return;
@@ -3523,7 +3547,9 @@ void Renderer::drawFrame(const FrameContext& frameContext) {
     };
     stamp(1);
 
-    recordScenePass(frame.commandBuffer, frame, imageIndex, frameContext);
+    for (uint32_t r = 0; r < repeat; ++r) {
+        recordScenePass(frame.commandBuffer, frame, imageIndex, frameContext);
+    }
 
     if (!dofAvailable_) {
         // Exactly the order a renderer without depth of field always had:

@@ -22,8 +22,10 @@ void printUsage(const char* program) {
         << "  --scene NAME|PATH    JSON scene to load    (default \"default\")\n"
         << "  --boxes N            override a scatter block's object count\n"
         << "  --seed N             override a scatter block's RNG seed\n"
-        << "  --shadow-size N      shadow cube face size  (default 1024)\n"
+        << "  --shadow-size N      shadow cube face size  (default 512)\n"
         << "  --msaa N             1, 2, 4 or 8           (default 4)\n"
+        << "  --lights N           animated point lights, 1-8 (default 3)\n"
+        << "  --shadow-lights N    how many of them cast shadows, 0-lights (default: all)\n"
         << "  --no-multiview       render the 6 shadow faces in 6 passes, not 1\n"
         << "  --no-transparent-shadows  transparent objects cast no shadow at all\n"
         << "  --no-shadow-softening     frosted materials cast sharp-edged shadows\n"
@@ -33,6 +35,7 @@ void printUsage(const char* program) {
         << "  --camera X,Y,Z            start the camera here, still, instead of orbiting\n"
         << "  --look-at X,Y,Z           point the camera faces (default 0,3,0)\n"
         << "  --no-ui                   do not draw the ImGui panel\n"
+        << "  --bench-repeat N          benchmarking: render each frame's passes N times\n"
         << "  --animation-time N        hold the glTF animation clock at N seconds\n"
         << "  --frost-radius N          scatter width at full frosting, in shadow texels\n"
         << "  --dof                     start with depth of field on\n"
@@ -117,6 +120,7 @@ int main(int argc, char** argv) {
 #endif
 
     bool dofCycleGiven = false;
+    bool shadowLightsGiven = false;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         std::string       value;
@@ -138,6 +142,17 @@ int main(int argc, char** argv) {
             if (!uintOption(config.windowWidth)) return 1;
         } else if (arg == "--height") {
             if (!uintOption(config.windowHeight)) return 1;
+        } else if (arg == "--lights") {
+            if (!uintOption(config.lightCount)) return 1;
+        } else if (arg == "--shadow-lights") {
+            if (!uintOption(config.shadowLightCount)) return 1;
+            shadowLightsGiven = true;
+        } else if (arg == "--bench-repeat") {
+            if (!uintOption(config.benchRepeat)) return 1;
+            if (config.benchRepeat < 1) {
+                std::cerr << "error: --bench-repeat must be at least 1\n";
+                return 1;
+            }
         } else if (arg == "--boxes") {
             if (!uintOption(config.boxCount)) return 1;
         } else if (arg == "--seed") {
@@ -301,6 +316,16 @@ int main(int argc, char** argv) {
         config.dofStandby = false;
         config.dofForcePasses = false;
         config.dofCycle = 0;
+    }
+    if (config.lightCount < 1 || config.lightCount > vsd::kMaxLights) {
+        std::cerr << "error: --lights must be between 1 and " << vsd::kMaxLights << "\n";
+        return 1;
+    }
+    if (!shadowLightsGiven) config.shadowLightCount = config.lightCount;
+    if (config.shadowLightCount > config.lightCount) {
+        std::cerr << "error: --shadow-lights cannot exceed --lights (" << config.lightCount
+                  << ")\n";
+        return 1;
     }
     // A screenshot needs a frame budget so we know which frame to capture.
     if (!config.screenshotPath.empty() && config.frameLimit <= 0) {
