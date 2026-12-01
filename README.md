@@ -1,5 +1,12 @@
 # vulkan-shadow-demo
 
+[![CI](https://github.com/bagobor/vulkan-shadow-demo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bagobor/vulkan-shadow-demo/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![C++23](https://img.shields.io/badge/C%2B%2B-23-00599C.svg?logo=cplusplus&logoColor=white)](https://en.cppreference.com/w/cpp/23)
+[![Vulkan 1.1](https://img.shields.io/badge/Vulkan-1.1-AC162C.svg?logo=vulkan&logoColor=white)](https://www.vulkan.org/)
+[![Slang](https://img.shields.io/badge/shaders-Slang-5C2D91.svg)](https://github.com/shader-slang/slang)
+![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS-lightgrey.svg)
+
 A small, self-contained C++23 Vulkan test project: a JSON-defined scene of
 PBR-shaded primitives on a huge ground plane, lit by an ambient term plus three
 animated coloured point lights, each casting real omnidirectional shadows
