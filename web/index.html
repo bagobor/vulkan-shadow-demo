@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vulkan-shadow-demo in the browser</title>
+<meta name="description" content="Omnidirectional point-light shadows, coloured transparent shadows, frosted glass and depth of field, rendered with WebGPU from the same Slang shaders as the Vulkan demo.">
+<style>
+  :root {
+    color-scheme: dark;
+    --ink: #e6e9ef;
+    --muted: #9aa3b2;
+    --panel: rgba(16, 19, 26, 0.86);
+    --edge: rgba(255, 255, 255, 0.12);
+    --accent: #7fb2ff;
+    --bad: #ff8a80;
+  }
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #0e1116;
+    color: var(--ink);
+    font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  #canvas {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    display: block;
+    outline: none;
+  }
+  #bar {
+    position: fixed;
+    top: 12px;
+    right: 12px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 10px;
+    background: var(--panel);
+    border: 1px solid var(--edge);
+    border-radius: 8px;
+    backdrop-filter: blur(6px);
+  }
+  #bar strong { font-weight: 600; letter-spacing: 0.01em; }
+  #bar a, #bar button {
+    color: var(--accent);
+    text-decoration: none;
+    background: none;
+    border: 0;
+    padding: 0;
+    font: inherit;
+    cursor: pointer;
+  }
+  #bar a:hover, #bar button:hover { text-decoration: underline; }
+  select {
+    font: inherit;
+    color: var(--ink);
+    background: #1b202a;
+    border: 1px solid var(--edge);
+    border-radius: 5px;
+    padding: 2px 4px;
+  }
+  #help {
+    position: fixed;
+    right: 12px;
+    bottom: 12px;
+    margin: 0;
+    padding: 6px 10px;
+    color: var(--muted);
+    background: var(--panel);
+    border: 1px solid var(--edge);
+    border-radius: 8px;
+    font-size: 12px;
+  }
+  kbd {
+    font: 11px ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: var(--ink);
+    padding: 0 4px;
+    border: 1px solid var(--edge);
+    border-radius: 3px;
+  }
+  #status {
+    position: fixed;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: min(460px, 86vw);
+    padding: 18px 20px;
+    background: var(--panel);
+    border: 1px solid var(--edge);
+    border-radius: 10px;
+    text-align: center;
+  }
+  #status progress { width: 100%; margin-top: 10px; accent-color: var(--accent); }
+  #status.failed { border-color: var(--bad); }
+  #status.failed #status-text { color: var(--bad); }
+  #log {
+    position: fixed;
+    top: 56px;
+    right: 12px;
+    width: min(560px, 80vw);
+    max-height: 60vh;
+    overflow: auto;
+    margin: 0;
+    padding: 10px 12px;
+    background: var(--panel);
+    border: 1px solid var(--edge);
+    border-radius: 8px;
+    font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+    white-space: pre-wrap;
+  }
+  @media (max-width: 640px) { #help { display: none; } }
+</style>
+</head>
+<body>
+<canvas id="canvas" tabindex="0" aria-label="Rendered scene"></canvas>
+
+<div id="bar">
+  <strong>vulkan-shadow-demo</strong>
+  <label>Scene <select id="scene" aria-label="Scene"></select></label>
+  <button id="toggle-log" type="button">Log</button>
+  <a href="https://github.com/bagobor/vulkan-shadow-demo">GitHub</a>
+</div>
+
+<pre id="log" hidden></pre>
+
+<p id="help">
+  <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> <kbd>Q</kbd><kbd>E</kbd> move,
+  right mouse look, click picks, <kbd>F</kbd> focus,
+  <kbd>Space</kbd> pause lights, <kbd>F1</kbd> panel, <kbd>P</kbd> screenshot
+</p>
+
+<div id="status" role="status">
+  <div id="status-text">Loading the demo</div>
+  <progress id="progress"></progress>
+</div>
+
+<script src="demo-page.js"></script>
+</body>
+</html>

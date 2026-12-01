@@ -1,0 +1,70 @@
+# The browser version
+
+The same demo, compiled to WebAssembly with Emscripten and drawn through
+WebGPU, runs at **<https://bagobor.github.io/vulkan-shadow-demo/>**. It needs a
+browser with WebGPU: a recent Chrome, Edge or Firefox, or Safari 26 or
+later.
+
+| Scene | Link |
+| --- | --- |
+| Materials on a plane (the default) | [open](https://bagobor.github.io/vulkan-shadow-demo/) |
+| Material test | [open](https://bagobor.github.io/vulkan-shadow-demo/?scene=materials) |
+| Transparency and shadows | [open](https://bagobor.github.io/vulkan-shadow-demo/?scene=transparency) |
+| Frosted glass | [open](https://bagobor.github.io/vulkan-shadow-demo/?scene=frosted) |
+| Depth of field | [open](https://bagobor.github.io/vulkan-shadow-demo/?dof) |
+| DamagedHelmet | [open](https://bagobor.github.io/vulkan-shadow-demo/?scene=damaged-helmet) |
+| FlightHelmet | [open](https://bagobor.github.io/vulkan-shadow-demo/?scene=flight-helmet) |
+| Sponza | [open](https://bagobor.github.io/vulkan-shadow-demo/?scene=sponza) |
+| Material variants | [open](https://bagobor.github.io/vulkan-shadow-demo/?scene=variants) |
+
+The scene picker in the page's top bar lists the rest, the profiling scenes
+included.
+
+## Options in the URL
+
+Every query parameter becomes a command-line option, so the flags in
+[usage.md](usage.md) work as they do natively: `?scene=sponza&lights=6`,
+`?camera=14,8,18&look-at=0,3,0`, `?msaa=1&no-ui`. A parameter without a value
+is a bare flag (`?dof`). The helmet and Sponza scenes start from the README
+screenshots' viewpoints unless the URL names its own.
+
+The Khronos sample models are not part of the page. A scene that places them
+downloads them first, from the same pinned commit of
+[glTF-Sample-Assets](https://github.com/KhronosGroup/glTF-Sample-Assets) the
+native build uses; Sponza is about 50 MB.
+
+## What differs from the Vulkan build
+
+- The six faces of each shadow cube are six passes: WebGPU has no multiview.
+- No depth prepass, HDR presentation or `--bench-repeat`, and no GPU
+  timestamps, so `--stats` has no per-pass times.
+- `P` and `--screenshot` download a PNG instead of writing a BMP.
+- Loading another scene reloads the page, so its models can download first.
+
+Everything else is the same code: the scene loader, camera, picking, ImGui
+panel and the shaders, which slangc compiles to WGSL per entry point.
+[`src/web/`](../src/web) holds the WebGPU renderer, which keeps the public
+interface of `src/renderer.hpp` so `App` builds against either one.
+
+## Building it
+
+You need [Emscripten](https://emscripten.org/) 7.0 or later and Ninja. CMake
+finds or downloads slangc for the build machine.
+
+```bash
+emcmake cmake -S web -B build-web -G Ninja
+```
+
+```bash
+cmake --build build-web
+```
+
+```bash
+python3 -m http.server -d build-web/site 8080
+```
+
+Then open <http://localhost:8080/>. WebGPU needs a secure context, which
+`localhost` is; from another machine on the network, serve over HTTPS.
+
+The [Web demo workflow](../.github/workflows/pages.yml) builds the page on
+every pull request and publishes it to GitHub Pages from `main`.

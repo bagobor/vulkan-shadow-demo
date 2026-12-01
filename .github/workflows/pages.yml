@@ -1,0 +1,61 @@
+name: Web demo
+
+# Builds the browser version (web/, Emscripten + WebGPU) on every pull
+# request, and publishes it to GitHub Pages from main.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build (Emscripten)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Ninja
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build
+
+      - uses: mymindstorm/setup-emsdk@v16
+        with:
+          version: 7.0.1
+          actions-cache-folder: emsdk-cache
+
+      # slangc is not installed: cmake/Slang.cmake fetches the pinned release
+      # for the runner.
+      - name: Configure
+        run: emcmake cmake -S web -B build-web -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build-web --parallel
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: build-web/site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

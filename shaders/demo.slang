@@ -37,6 +37,22 @@
 // is invalid on a device without that feature, so a second variant is compiled
 // with -DVSD_NO_MULTIVIEW as a fallback.
 
+// ------------------------------------------------------------ clip space
+
+// Every vertex stage hands its clip position through here. Vulkan's clip
+// space y points down and WebGPU's points up (the projection is built for
+// Vulkan), so the browser build (-DVSD_WEB, WGSL) negates y: every target -
+// the shadow cube faces included - then holds exactly the image Vulkan puts
+// there, and nothing that samples one has to know which API drew it. Both
+// APIs judge winding in framebuffer space, so the front faces stay the same.
+float4 toTargetClip(float4 clip)
+{
+#ifdef VSD_WEB
+    clip.y = -clip.y;
+#endif
+    return clip;
+}
+
 // ---------------------------------------------------------------- resources
 
 // Must match SceneUniforms in src/renderer.hpp (std140 layout).
@@ -301,7 +317,7 @@ ShadowVaryings shadowTransform(ShadowVertexInput input, uint view)
     ShadowVaryings output;
     output.worldPosition = world;
     output.lightPos      = shadowUbo.lightPos[view / 6];
-    output.clipPosition  = mul(shadowUbo.faceViewProj[view], float4(world, 1.0));
+    output.clipPosition  = toTargetClip(mul(shadowUbo.faceViewProj[view], float4(world, 1.0)));
     return output;
 }
 
@@ -331,11 +347,22 @@ ShadowVaryings shadowMultiviewVertexMain(ShadowVertexInput input, uint viewIndex
 // Shared by both shadow techniques: one entry point, two memberships.
 [shader("fragment")]
 [[technique("shadow", "shadowMultiview")]]
+#ifdef VSD_WEB
+// WebGPU wants a fragment output with at least as many components as the
+// target has, write mask or not, and the cube is RGBA16F with transmittance.
+// The mask still writes R alone.
+float4 shadowFragmentMain(ShadowVaryings input) : SV_Target
+{
+    return float4(clamp(length(input.worldPosition - input.lightPos.xyz) / input.lightPos.w,
+                        0.0, 1.0), 0.0, 0.0, 0.0);
+}
+#else
 float shadowFragmentMain(ShadowVaryings input) : SV_Target
 {
     return clamp(length(input.worldPosition - input.lightPos.xyz) / input.lightPos.w,
                  0.0, 1.0);
 }
+#endif
 
 // -------------------------------------------------- transmittance technique
 
@@ -388,7 +415,8 @@ struct ShadowXmitFrostVaryings
 // Both variants place the caster identically; only what rides along differs.
 float4 shadowXmitPosition(InstanceTransform instance, float3 position, uint view)
 {
-    return mul(shadowUbo.faceViewProj[view], float4(instance.transformPoint(position), 1.0));
+    return toTargetClip(
+        mul(shadowUbo.faceViewProj[view], float4(instance.transformPoint(position), 1.0)));
 }
 
 [shader("vertex")]
@@ -509,7 +537,7 @@ SceneVaryings sceneVertexMain(SceneVertexInput input)
     output.color         = input.color;
     output.surface       = input.surface;
     output.uv            = input.uv;
-    output.clipPosition  = mul(ubo.proj, mul(ubo.view, float4(world, 1.0)));
+    output.clipPosition  = toTargetClip(mul(ubo.proj, mul(ubo.view, float4(world, 1.0))));
     return output;
 }
 
@@ -883,7 +911,7 @@ SceneRefractVaryings sceneRefractVertexMain(SceneRefractVertexInput input)
     output.surface       = input.surface;
     output.uv            = input.uv;
     output.blur          = input.blur;
-    output.clipPosition  = mul(ubo.proj, mul(ubo.view, float4(world, 1.0)));
+    output.clipPosition  = toTargetClip(mul(ubo.proj, mul(ubo.view, float4(world, 1.0))));
     return output;
 }
 
@@ -979,7 +1007,7 @@ struct TonemapVertexInput
 TonemapVaryings tonemapVertexMain(TonemapVertexInput input)
 {
     TonemapVaryings output;
-    output.clipPosition = float4(input.position, 1.0);
+    output.clipPosition = toTargetClip(float4(input.position, 1.0));
     output.uv           = input.position.xy * 0.5 + 0.5;
     return output;
 }
@@ -1215,7 +1243,9 @@ struct DofLayers
 // The [require] sits BEFORE [[technique]]: ExtractTechniques takes the first
 // call-shaped token after the annotation as the entry point's name.
 [shader("fragment")]
+#ifndef VSD_WEB
 [require(spvImageGatherExtended)]
+#endif
 [[technique("dofGather")]]
 DofLayers dofGatherMain(TonemapVaryings input)
 {

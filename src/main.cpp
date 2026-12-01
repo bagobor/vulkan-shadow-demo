@@ -9,6 +9,12 @@
 #include <iostream>
 #include <string>
 
+#ifdef __EMSCRIPTEN__
+#include "web/web_gpu.hpp"
+
+#include <emscripten/emscripten.h>
+#endif
+
 namespace {
 
 void printUsage(const char* program) {
@@ -332,6 +338,26 @@ int main(int argc, char** argv) {
         config.frameLimit = 60;
     }
 
+#ifdef __EMSCRIPTEN__
+    // The device arrives asynchronously, so the App is built in the callback
+    // and outlives main(): the page's animation loop drives it from then on.
+    vsd::requestWebGpu([config](const std::string& error) {
+        if (!error.empty()) {
+            std::cerr << "error: " << error << "\n";
+            EM_ASM({ if (Module.onFatal) Module.onFatal(UTF8ToString($0)); }, error.c_str());
+            return;
+        }
+        try {
+            auto* app = new vsd::App(config);
+            app->run();
+            EM_ASM({ if (Module.onStarted) Module.onStarted(); });
+        } catch (const std::exception& failure) {
+            std::cerr << "error: " << failure.what() << "\n";
+            EM_ASM({ if (Module.onFatal) Module.onFatal(UTF8ToString($0)); }, failure.what());
+        }
+    });
+    return 0;
+#else
     try {
         vsd::App app(config);
         app.run();
@@ -340,4 +366,5 @@ int main(int argc, char** argv) {
         return 1;
     }
     return 0;
+#endif
 }
