@@ -2,10 +2,15 @@
 
 #include "camera.hpp"
 #include "config.hpp"
+#ifdef __EMSCRIPTEN__
+#include "web/web_renderer.hpp"
+#else
 #include "device.hpp"
 #include "renderer.hpp"
 #include "swapchain.hpp"
+#endif
 
+#include <chrono>
 #include <memory>
 #include <string>
 #include <vector>
@@ -22,9 +27,18 @@ public:
     App(const App&) = delete;
     App& operator=(const App&) = delete;
 
+    // Natively, runs the frame loop until the window closes or the frame
+    // budget is spent. In the browser it hands frame() to the page's
+    // animation loop and returns at once; the App then lives as long as the page.
     void run();
 
 private:
+    using Clock = std::chrono::steady_clock;
+
+    // One iteration of the frame loop. False once a --frames budget is spent.
+    bool        frame();
+    // The --stats report, after the last frame.
+    void        reportStats();
     void        initWindow();
     void        initUi();
     void        drawUi();
@@ -114,6 +128,15 @@ private:
 
     float lightTime_   = 0.0f;
     bool  lightPaused_ = false;
+
+    // Frame loop bookkeeping, kept across frame() calls.
+    static constexpr int kStatsWarmupFrames = 30;
+    Clock::time_point previousFrame_{};
+    Clock::time_point titleTimestamp_{};
+    Clock::time_point steadyStart_{};
+    int               framesThisSecond_ = 0;
+    int               frameIndex_       = 0;
+    int               steadyFrames_     = 0;
 };
 
 }  // namespace vsd

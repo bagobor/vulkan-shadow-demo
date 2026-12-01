@@ -1,6 +1,7 @@
 # vulkan-shadow-demo
 
 [![CI](https://github.com/bagobor/vulkan-shadow-demo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bagobor/vulkan-shadow-demo/actions/workflows/ci.yml)
+[![Web demo](https://github.com/bagobor/vulkan-shadow-demo/actions/workflows/pages.yml/badge.svg?branch=main)](https://bagobor.github.io/vulkan-shadow-demo/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-00599C.svg?logo=cplusplus&logoColor=white)](https://en.cppreference.com/w/cpp/23)
 [![Vulkan 1.1](https://img.shields.io/badge/Vulkan-1.1-AC162C.svg?logo=vulkan&logoColor=white)](https://www.vulkan.org/)
@@ -14,6 +15,18 @@ through its own slice of a shadow cube array.
 
 Shaders are written in [Slang](https://github.com/shader-slang/slang) and
 compiled to SPIR-V.
+
+**Run it in the browser:** <https://bagobor.github.io/vulkan-shadow-demo/>,
+the same demo compiled to WebAssembly and drawn with WebGPU (a recent Chrome,
+Edge or Firefox, or Safari 26). Straight to a scene:
+[materials](https://bagobor.github.io/vulkan-shadow-demo/?scene=materials),
+[transparency](https://bagobor.github.io/vulkan-shadow-demo/?scene=transparency),
+[frosted glass](https://bagobor.github.io/vulkan-shadow-demo/?scene=frosted),
+[depth of field](https://bagobor.github.io/vulkan-shadow-demo/?dof),
+[DamagedHelmet](https://bagobor.github.io/vulkan-shadow-demo/?scene=damaged-helmet),
+[FlightHelmet](https://bagobor.github.io/vulkan-shadow-demo/?scene=flight-helmet),
+[Sponza](https://bagobor.github.io/vulkan-shadow-demo/?scene=sponza).
+See [docs/web.md](docs/web.md) for URL options and how it differs.
 
 ![screenshot](docs/screenshot.png)
 
@@ -76,6 +89,7 @@ Add `-DVSD_SAMPLE_MODELS=ON` to download the Khronos sample models that the
 | --- | --- |
 | [Features and gallery](docs/features.md) | What the demo shows, with screenshots |
 | [Building and running](docs/building.md) | Requirements, platform packages, Slang, sample models |
+| [The browser version](docs/web.md) | Live links, URL options, the Emscripten + WebGPU build |
 | [Controls and options](docs/usage.md) | Key bindings and every command-line flag |
 | [Source layout and conventions](docs/architecture.md) | Where things live; cube face orientation and winding |
 | [Shadows, transparency and frosted glass](docs/shadows-and-transparency.md) | The cube array, coloured transparent shadows, frosted scattering and refraction |

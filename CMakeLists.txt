@@ -27,64 +27,7 @@ if(NOT glfw3_FOUND)
     FetchContent_MakeAvailable(glfw)
 endif()
 
-# Scene files are JSON; nlohmann/json is a single header.
-find_package(nlohmann_json 3.11 QUIET)
-if(NOT nlohmann_json_FOUND)
-    message(STATUS "nlohmann_json not found locally - fetching the single header")
-    FetchContent_Declare(nlohmann_json_header
-        URL "https://github.com/nlohmann/json/releases/download/v3.11.3/json.hpp"
-        URL_HASH "SHA256=9bea4c8066ef4a1c206b2be5a36302f8926f7fdc6087af5d20b417d0cf103ea6"
-        DOWNLOAD_NO_EXTRACT TRUE)
-    FetchContent_MakeAvailable(nlohmann_json_header)
-    # The release asset is a bare json.hpp, but the canonical include path is
-    # <nlohmann/json.hpp>, so stage it under a matching directory.
-    set(NLOHMANN_INCLUDE_DIR "${CMAKE_BINARY_DIR}/_deps/nlohmann-include")
-    file(MAKE_DIRECTORY "${NLOHMANN_INCLUDE_DIR}/nlohmann")
-    file(COPY "${nlohmann_json_header_SOURCE_DIR}/json.hpp"
-         DESTINATION "${NLOHMANN_INCLUDE_DIR}/nlohmann")
-    add_library(nlohmann_json INTERFACE)
-    add_library(nlohmann_json::nlohmann_json ALIAS nlohmann_json)
-    target_include_directories(nlohmann_json INTERFACE "${NLOHMANN_INCLUDE_DIR}")
-endif()
-
-find_package(glm CONFIG QUIET)
-if(NOT glm_FOUND)
-    message(STATUS "glm not found locally - fetching it")
-    FetchContent_Declare(glm
-        GIT_REPOSITORY https://github.com/g-truc/glm.git
-        GIT_TAG 1.0.1
-        GIT_SHALLOW TRUE)
-    FetchContent_MakeAvailable(glm)
-endif()
-
-# cgltf parses glTF 2.0 (and .glb) and nothing else - no glTF 1.0, no
-# dependencies. It resolves image URIs and buffer views but decodes no pixels;
-# stb_image below does that half.
-FetchContent_Declare(cgltf_header
-    URL "https://raw.githubusercontent.com/jkuhlmann/cgltf/v1.15/cgltf.h"
-    URL_HASH "SHA256=e378a21c084bf1f288bb799de827bb26906efb024255f1ecf1705ea13f11c6ec"
-    DOWNLOAD_NO_EXTRACT TRUE)
-FetchContent_MakeAvailable(cgltf_header)
-set(CGLTF_INCLUDE_DIR "${CMAKE_BINARY_DIR}/_deps/cgltf-include")
-file(MAKE_DIRECTORY "${CGLTF_INCLUDE_DIR}")
-file(COPY "${cgltf_header_SOURCE_DIR}/cgltf.h" DESTINATION "${CGLTF_INCLUDE_DIR}")
-add_library(cgltf INTERFACE)
-target_include_directories(cgltf INTERFACE "${CGLTF_INCLUDE_DIR}")
-
-# stb_image decodes the PNG and JPEG a glTF file points at. Pinned to a commit
-# rather than a tag because stb publishes no release tarballs; v2.30 is the
-# version in that tree. Header-only, so one translation unit defines the
-# implementation - see src/texture_loader.cpp.
-FetchContent_Declare(stb_image_header
-    URL "https://raw.githubusercontent.com/nothings/stb/f0569113c93ad095470c54bf34a17b36646bbbb5/stb_image.h"
-    URL_HASH "SHA256=594c2fe35d49488b4382dbfaec8f98366defca819d916ac95becf3e75f4200b3"
-    DOWNLOAD_NO_EXTRACT TRUE)
-FetchContent_MakeAvailable(stb_image_header)
-set(STB_INCLUDE_DIR "${CMAKE_BINARY_DIR}/_deps/stb-include")
-file(MAKE_DIRECTORY "${STB_INCLUDE_DIR}")
-file(COPY "${stb_image_header_SOURCE_DIR}/stb_image.h" DESTINATION "${STB_INCLUDE_DIR}")
-add_library(stb_image INTERFACE)
-target_include_directories(stb_image INTERFACE "${STB_INCLUDE_DIR}")
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/Dependencies.cmake)
 
 # The Khronos sample models the texture and variant paths are written against.
 # Off by default, because they are 11 MB of third-party CC-BY assets; turned on,
@@ -120,15 +63,10 @@ if(VSD_SAMPLE_MODELS)
         8e875fcd83efb433afed9ef1c18b2c2b2e075e2bf48371cadfd2a3cf529f1aef)
 endif()
 
-# Dear ImGui, for the in-window controls. It ships no build system of its own,
-# so the sources and the two backends it needs are compiled here. Kept as its
-# own target so its warnings do not have to satisfy this project's -Wall -Wextra.
-FetchContent_Declare(imgui
-    GIT_REPOSITORY https://github.com/ocornut/imgui.git
-    GIT_TAG v1.92.9
-    GIT_SHALLOW TRUE)
-FetchContent_MakeAvailable(imgui)
-
+# Dear ImGui (fetched in cmake/Dependencies.cmake) ships no build system of its
+# own, so the sources and the two backends this build needs are compiled here.
+# Kept as its own target so its warnings do not have to satisfy this project's
+# -Wall -Wextra.
 add_library(imgui STATIC
     "${imgui_SOURCE_DIR}/imgui.cpp"
     "${imgui_SOURCE_DIR}/imgui_draw.cpp"
@@ -149,64 +87,7 @@ target_link_libraries(imgui PUBLIC Vulkan::Vulkan glfw)
 # Shaders are written in Slang (https://github.com/shader-slang/slang) and
 # compiled to SPIR-V. Each .slang file holds both its vertex and fragment entry
 # point and emits a single SPIR-V module containing both.
-set(SLANG_VERSION "2026.17" CACHE STRING "Slang release to fetch when slangc is not installed")
-
-find_program(SLANGC_EXE
-    NAMES slangc
-    HINTS "$ENV{SLANG_ROOT}/bin" "$ENV{VULKAN_SDK}/bin"
-    DOC "Path to the Slang compiler")
-
-if(NOT SLANGC_EXE)
-    # Work out which prebuilt archive matches this host.
-    set(SLANG_ARCHIVE_EXT "tar.gz")
-    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-        set(SLANG_PLATFORM "macos")
-    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        set(SLANG_PLATFORM "linux")
-    elseif(WIN32)
-        set(SLANG_PLATFORM "windows")
-        set(SLANG_ARCHIVE_EXT "zip")
-    endif()
-
-    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
-        set(SLANG_ARCH "aarch64")
-    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
-        set(SLANG_ARCH "x86_64")
-    endif()
-
-    if(NOT SLANG_PLATFORM OR NOT SLANG_ARCH)
-        message(FATAL_ERROR
-            "slangc not found and there is no prebuilt Slang release for "
-            "${CMAKE_SYSTEM_NAME}/${CMAKE_SYSTEM_PROCESSOR}.\n"
-            "Install Slang from https://github.com/shader-slang/slang/releases and either "
-            "put slangc on PATH or set SLANG_ROOT.")
-    endif()
-
-    set(SLANG_ASSET "slang-${SLANG_VERSION}-${SLANG_PLATFORM}-${SLANG_ARCH}.${SLANG_ARCHIVE_EXT}")
-    # Known-good digests for the pinned release; other hosts download unverified.
-    set(SLANG_SHA256_macos_aarch64 "9c374eccbf268768d68c1374e3519771c4d4a0992a2680e901bee72d5f000dd5")
-    set(SLANG_EXPECTED_SHA "${SLANG_SHA256_${SLANG_PLATFORM}_${SLANG_ARCH}}")
-
-    message(STATUS "slangc not found - fetching ${SLANG_ASSET}")
-    if(SLANG_EXPECTED_SHA)
-        FetchContent_Declare(slang_binaries
-            URL "https://github.com/shader-slang/slang/releases/download/v${SLANG_VERSION}/${SLANG_ASSET}"
-            URL_HASH "SHA256=${SLANG_EXPECTED_SHA}")
-    else()
-        message(WARNING "No pinned SHA256 for ${SLANG_PLATFORM}-${SLANG_ARCH}; downloading unverified.")
-        FetchContent_Declare(slang_binaries
-            URL "https://github.com/shader-slang/slang/releases/download/v${SLANG_VERSION}/${SLANG_ASSET}")
-    endif()
-    FetchContent_MakeAvailable(slang_binaries)
-
-    find_program(SLANGC_EXE
-        NAMES slangc
-        PATHS "${slang_binaries_SOURCE_DIR}/bin"
-        NO_DEFAULT_PATH
-        REQUIRED)
-endif()
-
-message(STATUS "Using Slang compiler: ${SLANGC_EXE}")
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/Slang.cmake)
 
 set(SHADER_OUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 file(MAKE_DIRECTORY "${SHADER_OUT_DIR}")

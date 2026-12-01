@@ -5,7 +5,13 @@
 
 #include <imgui.h>
 #include <backends/imgui_impl_glfw.h>
+#ifdef __EMSCRIPTEN__
+#include <backends/imgui_impl_wgpu.h>
+#include <emscripten/emscripten.h>
+#include <GLFW/emscripten_glfw3.h>
+#else
 #include <backends/imgui_impl_vulkan.h>
+#endif
 
 #include <GLFW/glfw3.h>
 
@@ -171,6 +177,10 @@ App::App(const Config& config) : config_(config) {
 
     initWindow();
 
+#ifdef __EMSCRIPTEN__
+    // main() already holds the WebGPU device; these just wrap it and the canvas.
+    device_ = std::make_unique<Device>(config_);
+#else
     uint32_t     glfwExtensionCount = 0;
     const char** glfwExtensions = glfwGetRequiredInstanceExtensions(&glfwExtensionCount);
     if (!glfwExtensions) {
@@ -185,6 +195,7 @@ App::App(const Config& config) : config_(config) {
             VK_CHECK(glfwCreateWindowSurface(instance, window_, nullptr, &surface));
             return surface;
         });
+#endif
 
     int width = 0, height = 0;
     glfwGetFramebufferSize(window_, &width, &height);
@@ -211,7 +222,13 @@ void App::initUi() {
     ImGui::CreateContext();
     ImGui::StyleColorsDark();
     // Installs its own GLFW callbacks, which chain to the ones initWindow set.
+#ifdef __EMSCRIPTEN__
+    ImGui_ImplGlfw_InitForOther(window_, true);
+    // The page is the persistent store here, and there is no file to keep.
+    ImGui::GetIO().IniFilename = nullptr;
+#else
     ImGui_ImplGlfw_InitForVulkan(window_, true);
+#endif
 }
 
 void App::loadScene(const std::string& nameOrPath) {
@@ -242,6 +259,11 @@ void App::loadScene(const std::string& nameOrPath) {
                                            [this]() {
         int w = 0, h = 0;
         glfwGetFramebufferSize(window_, &w, &h);
+#ifdef __EMSCRIPTEN__
+        // Nothing to wait on in a page: a hidden canvas just renders at 1x1.
+        w = std::max(w, 1);
+        h = std::max(h, 1);
+#endif
         // Block while minimised rather than creating a zero-sized swapchain.
         while (w == 0 || h == 0) {
             glfwWaitEvents();
@@ -339,12 +361,14 @@ App::~App() {
 
 void App::initWindow() {
     if (!glfwInit()) throw std::runtime_error("glfwInit failed");
+#ifndef __EMSCRIPTEN__
     if (!glfwVulkanSupported()) {
         glfwTerminate();
         throw std::runtime_error(
             "GLFW reports no Vulkan loader. On macOS install MoltenVK "
             "(brew install molten-vk vulkan-loader) or the LunarG Vulkan SDK.");
     }
+#endif
 
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     window_ = glfwCreateWindow(static_cast<int>(config_.windowWidth),
@@ -355,6 +379,10 @@ void App::initWindow() {
         throw std::runtime_error("failed to create a window");
     }
 
+#ifdef __EMSCRIPTEN__
+    // The canvas follows the page's window, at device pixels.
+    emscripten_glfw_make_canvas_resizable(window_, "window", nullptr);
+#endif
     glfwSetWindowUserPointer(window_, this);
     glfwSetFramebufferSizeCallback(window_, framebufferResizeCallback);
     glfwSetKeyCallback(window_, keyCallback);
@@ -894,29 +922,41 @@ void App::updateWindowTitle(float fps) {
 }
 
 void App::run() {
-    using Clock = std::chrono::steady_clock;
+    previousFrame_    = Clock::now();
+    titleTimestamp_   = previousFrame_;
+    framesThisSecond_ = 0;
+    frameIndex_       = 0;
+    steadyFrames_     = 0;
 
-    auto previous       = Clock::now();
-    auto titleTimestamp = previous;
-    int  framesThisSecond = 0;
-    int  frameIndex       = 0;
+#ifdef __EMSCRIPTEN__
+    // The browser calls back once per display refresh; a spent frame budget
+    // stops the loop and leaves the last frame on the canvas.
+    emscripten_set_main_loop_arg(
+        [](void* self) {
+            App* app = static_cast<App*>(self);
+            if (!app->frame()) {
+                emscripten_cancel_main_loop();
+                app->reportStats();
+            }
+        },
+        this, 0, false);
+#else
+    while (!glfwWindowShouldClose(window_) && frame()) {
+    }
+    device_->waitIdle();
+    reportStats();
+#endif
+}
 
+bool App::frame() {
     const bool fixedStep = config_.frameLimit > 0;
-
-    // Steady-state frame time for --stats: wall clock from the end of a short
-    // warm-up (pipeline first use, the first uploads) to the last frame, so it
-    // includes neither process start-up nor scene building.
-    constexpr int kStatsWarmupFrames = 30;
-    Clock::time_point steadyStart{};
-    int               steadyFrames = 0;
-
-    while (!glfwWindowShouldClose(window_)) {
+    {
         glfwPollEvents();
 
         const auto  now = Clock::now();
         const float realDelta =
-            std::chrono::duration<float>(now - previous).count();
-        previous = now;
+            std::chrono::duration<float>(now - previousFrame_).count();
+        previousFrame_ = now;
 
         const float delta = fixedStep ? kFixedDeltaTime : std::min(realDelta, 0.1f);
         if (!lightPaused_) lightTime_ += delta;
@@ -929,6 +969,19 @@ void App::run() {
         // Vulkan backend - is safe.
         if (!pendingScene_.empty()) {
             const std::string wanted = std::exchange(pendingScene_, {});
+#ifdef __EMSCRIPTEN__
+            // A scene may place glTF models the page has not downloaded yet,
+            // and the page fetches them before main() runs - so a new scene
+            // is a new page load, keeping the other URL options.
+            EM_ASM(
+                {
+                    const url = new URL(window.location.href);
+                    url.searchParams.set('scene', UTF8ToString($0));
+                    window.location.href = url.toString();
+                },
+                wanted.c_str());
+            return true;
+#endif
             try {
                 loadScene(wanted);
                 sceneStatus_ = "loaded " + wanted;
@@ -942,12 +995,16 @@ void App::run() {
 
         // Validation coverage: cross the on/off boundary - twin to plain scene
         // pass, depth left read-only then cleared - many times in one run.
-        if (config_.dofCycle > 0 && frameIndex > 0 && frameIndex % config_.dofCycle == 0) {
+        if (config_.dofCycle > 0 && frameIndex_ > 0 && frameIndex_ % config_.dofCycle == 0) {
             dof_.enabled = !dof_.enabled;
         }
 
         if (renderer_->usesUi()) {
+#ifdef __EMSCRIPTEN__
+            ImGui_ImplWGPU_NewFrame();
+#else
             ImGui_ImplVulkan_NewFrame();
+#endif
             ImGui_ImplGlfw_NewFrame();
             ImGui::NewFrame();
             // Inside the frame and before the panel is laid out: this is where
@@ -959,7 +1016,7 @@ void App::run() {
             ImGui::Render();
         }
         // Outside the ImGui block, so a --screenshot run autofocuses too.
-        updateFocus(delta, frameIndex);
+        updateFocus(delta, frameIndex_);
 
         FrameContext frameContext;
         frameContext.view           = camera_.view();
@@ -978,27 +1035,30 @@ void App::run() {
 
         // Capture on the final frame, once the scene has settled.
         if (config_.frameLimit > 0 && !config_.screenshotPath.empty() &&
-            frameIndex == config_.frameLimit - 1) {
+            frameIndex_ == config_.frameLimit - 1) {
             renderer_->requestScreenshot(config_.screenshotPath);
         }
 
         renderer_->drawFrame(frameContext);
 
-        ++frameIndex;
-        if (frameIndex == kStatsWarmupFrames) steadyStart = Clock::now();
-        if (frameIndex > kStatsWarmupFrames) ++steadyFrames;
-        ++framesThisSecond;
-        if (std::chrono::duration<float>(now - titleTimestamp).count() >= 0.25f) {
-            const float elapsed = std::chrono::duration<float>(now - titleTimestamp).count();
-            updateWindowTitle(static_cast<float>(framesThisSecond) / elapsed);
-            framesThisSecond = 0;
-            titleTimestamp   = now;
+        ++frameIndex_;
+        // Steady-state frame time for --stats: wall clock from the end of a
+        // short warm-up (pipeline first use, the first uploads) to the last
+        // frame, so it includes neither process start-up nor scene building.
+        if (frameIndex_ == kStatsWarmupFrames) steadyStart_ = Clock::now();
+        if (frameIndex_ > kStatsWarmupFrames) ++steadyFrames_;
+        ++framesThisSecond_;
+        if (std::chrono::duration<float>(now - titleTimestamp_).count() >= 0.25f) {
+            const float elapsed = std::chrono::duration<float>(now - titleTimestamp_).count();
+            updateWindowTitle(static_cast<float>(framesThisSecond_) / elapsed);
+            framesThisSecond_ = 0;
+            titleTimestamp_   = now;
         }
-
-        if (config_.frameLimit > 0 && frameIndex >= config_.frameLimit) break;
     }
+    return !(config_.frameLimit > 0 && frameIndex_ >= config_.frameLimit);
+}
 
-    device_->waitIdle();
+void App::reportStats() {
     const auto steadyEnd = Clock::now();
 
     if (config_.stats) {
@@ -1022,12 +1082,12 @@ void App::run() {
             std::printf("  total        %7.3f ms\n",
                         timings.shadowMs + timings.sceneMs + timings.dofMs);
         }
-        if (steadyFrames > 0) {
+        if (steadyFrames_ > 0) {
             const double ms =
-                std::chrono::duration<double, std::milli>(steadyEnd - steadyStart).count();
+                std::chrono::duration<double, std::milli>(steadyEnd - steadyStart_).count();
             std::printf("\nFrame time (wall clock, frames %d-%d): %.3f ms\n",
-                        kStatsWarmupFrames + 1, kStatsWarmupFrames + steadyFrames,
-                        ms / steadyFrames);
+                        kStatsWarmupFrames + 1, kStatsWarmupFrames + steadyFrames_,
+                        ms / steadyFrames_);
         }
     }
 }
