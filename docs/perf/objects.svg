@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="380" viewBox="0 0 720 380" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="720" height="380" rx="8" fill="#fcfcfb"/>
+<text x="64" y="24" font-size="15" font-weight="600" fill="#0b0b0b">GPU time vs object count</text>
+<text x="64" y="42" font-size="12" fill="#52514e">Apple M5, MoltenVK, 1280x720, 4x MSAA, 512² shadow cubes; median of 5, GPU kept saturated; 3 shadow lights</text>
+<line x1="64" x2="530" y1="328.0" y2="328.0" stroke="#b9b8b2" stroke-width="1"/>
+<text x="56" y="332.0" font-size="11" text-anchor="end" fill="#52514e">0</text>
+<line x1="64" x2="530" y1="273.6" y2="273.6" stroke="#e4e3df" stroke-width="1"/>
+<text x="56" y="277.6" font-size="11" text-anchor="end" fill="#52514e">4</text>
+<line x1="64" x2="530" y1="219.2" y2="219.2" stroke="#e4e3df" stroke-width="1"/>
+<text x="56" y="223.2" font-size="11" text-anchor="end" fill="#52514e">8</text>
+<line x1="64" x2="530" y1="164.8" y2="164.8" stroke="#e4e3df" stroke-width="1"/>
+<text x="56" y="168.8" font-size="11" text-anchor="end" fill="#52514e">12</text>
+<line x1="64" x2="530" y1="110.4" y2="110.4" stroke="#e4e3df" stroke-width="1"/>
+<text x="56" y="114.4" font-size="11" text-anchor="end" fill="#52514e">16</text>
+<line x1="64" x2="530" y1="56.0" y2="56.0" stroke="#e4e3df" stroke-width="1"/>
+<text x="56" y="60.0" font-size="11" text-anchor="end" fill="#52514e">20</text>
+<text x="16" y="192.0" font-size="11" fill="#52514e" text-anchor="middle" transform="rotate(-90 16 192.0)">ms per frame</text>
+<line x1="64.0" x2="64.0" y1="328" y2="332" stroke="#b9b8b2"/>
+<text x="64.0" y="345" font-size="11" text-anchor="middle" fill="#52514e">100</text>
+<line x1="138.1" x2="138.1" y1="328" y2="332" stroke="#b9b8b2"/>
+<text x="138.1" y="345" font-size="11" text-anchor="middle" fill="#52514e">300</text>
+<line x1="219.3" x2="219.3" y1="328" y2="332" stroke="#b9b8b2"/>
+<text x="219.3" y="345" font-size="11" text-anchor="middle" fill="#52514e">1k</text>
+<line x1="293.4" x2="293.4" y1="328" y2="332" stroke="#b9b8b2"/>
+<text x="293.4" y="345" font-size="11" text-anchor="middle" fill="#52514e">3k</text>
+<line x1="374.7" x2="374.7" y1="328" y2="332" stroke="#b9b8b2"/>
+<text x="374.7" y="345" font-size="11" text-anchor="middle" fill="#52514e">10k</text>
+<line x1="448.8" x2="448.8" y1="328" y2="332" stroke="#b9b8b2"/>
+<text x="448.8" y="345" font-size="11" text-anchor="middle" fill="#52514e">30k</text>
+<line x1="530.0" x2="530.0" y1="328" y2="332" stroke="#b9b8b2"/>
+<text x="530.0" y="345" font-size="11" text-anchor="middle" fill="#52514e">100k</text>
+<text x="297.0" y="368" font-size="11" text-anchor="middle" fill="#52514e">opaque boxes (log scale)</text>
+<path d="M64.0,313.1 L138.1,312.8 L219.3,311.2 L293.4,307.9 L374.7,296.5 L448.8,260.6 L530.0,132.5" fill="none" stroke="#2a78d6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="64.0" cy="313.1" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"><title>GPU total: 100 -> 1.10 ms</title></circle>
+<circle cx="138.1" cy="312.8" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"><title>GPU total: 300 -> 1.12 ms</title></circle>
+<circle cx="219.3" cy="311.2" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"><title>GPU total: 1k -> 1.23 ms</title></circle>
+<circle cx="293.4" cy="307.9" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"><title>GPU total: 3k -> 1.48 ms</title></circle>
+<circle cx="374.7" cy="296.5" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"><title>GPU total: 10k -> 2.31 ms</title></circle>
+<circle cx="448.8" cy="260.6" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"><title>GPU total: 30k -> 4.96 ms</title></circle>
+<circle cx="530.0" cy="132.5" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"><title>GPU total: 100k -> 14.37 ms</title></circle>
+<path d="M64.0,314.6 L138.1,314.4 L219.3,313.5 L293.4,313.9 L374.7,313.9 L448.8,311.6 L530.0,306.1" fill="none" stroke="#eb6834" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="64.0" cy="314.6" r="4" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"><title>scene pass: 100 -> 0.98 ms</title></circle>
+<circle cx="138.1" cy="314.4" r="4" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"><title>scene pass: 300 -> 1.00 ms</title></circle>
+<circle cx="219.3" cy="313.5" r="4" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"><title>scene pass: 1k -> 1.07 ms</title></circle>
+<circle cx="293.4" cy="313.9" r="4" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"><title>scene pass: 3k -> 1.04 ms</title></circle>
+<circle cx="374.7" cy="313.9" r="4" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"><title>scene pass: 10k -> 1.04 ms</title></circle>
+<circle cx="448.8" cy="311.6" r="4" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"><title>scene pass: 30k -> 1.21 ms</title></circle>
+<circle cx="530.0" cy="306.1" r="4" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"><title>scene pass: 100k -> 1.61 ms</title></circle>
+<path d="M64.0,326.5 L138.1,326.4 L219.3,325.7 L293.4,322.1 L374.7,310.7 L448.8,277.1 L530.0,153.9" fill="none" stroke="#1baf7a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="64.0" cy="326.5" r="4" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"><title>shadow pass: 100 -> 0.11 ms</title></circle>
+<circle cx="138.1" cy="326.4" r="4" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"><title>shadow pass: 300 -> 0.11 ms</title></circle>
+<circle cx="219.3" cy="325.7" r="4" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"><title>shadow pass: 1k -> 0.17 ms</title></circle>
+<circle cx="293.4" cy="322.1" r="4" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"><title>shadow pass: 3k -> 0.44 ms</title></circle>
+<circle cx="374.7" cy="310.7" r="4" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"><title>shadow pass: 10k -> 1.27 ms</title></circle>
+<circle cx="448.8" cy="277.1" r="4" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"><title>shadow pass: 30k -> 3.75 ms</title></circle>
+<circle cx="530.0" cy="153.9" r="4" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"><title>shadow pass: 100k -> 12.80 ms</title></circle>
+<rect x="542" y="123.5" width="10" height="10" rx="2" fill="#2a78d6"/>
+<text x="558" y="132.5" font-size="11" fill="#0b0b0b">GPU total</text>
+<text x="558" y="145.5" font-size="11" fill="#52514e">14.37 ms</text>
+<rect x="542" y="157.5" width="10" height="10" rx="2" fill="#1baf7a"/>
+<text x="558" y="166.5" font-size="11" fill="#0b0b0b">shadow pass</text>
+<text x="558" y="179.5" font-size="11" fill="#52514e">12.80 ms</text>
+<rect x="542" y="297.1" width="10" height="10" rx="2" fill="#eb6834"/>
+<text x="558" y="306.1" font-size="11" fill="#0b0b0b">scene pass</text>
+<text x="558" y="319.1" font-size="11" fill="#52514e">1.61 ms</text>
+</svg>

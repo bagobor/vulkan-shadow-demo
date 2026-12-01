@@ -1,0 +1,25 @@
+{
+  "name": "Profiling: object count",
+
+  "materials": {
+    "floor":    { "color": [0.40, 0.41, 0.43], "metallic": 0.0, "roughness": 0.85 },
+    "concrete": { "color": [0.62, 0.60, 0.57], "metallic": 0.0, "roughness": 0.90 },
+    "paint":    { "color": [0.70, 0.30, 0.25], "metallic": 0.0, "roughness": 0.45 },
+    "steel":    { "color": [0.72, 0.73, 0.75], "metallic": 1.0, "roughness": 0.30 }
+  },
+
+  "objects": [
+    "Used by scripts/perf/bench.py. One scatter block of opaque boxes; --boxes",
+    "sets how many. perf-transparent and perf-frosted scatter with the same",
+    "seed, area and scale, so their curves are directly comparable with this one.",
+
+    { "primitive": "plane", "material": "floor", "scale": [260, 1, 260], "grid": true }
+  ],
+
+  "scatter": [
+    { "primitive": "box", "count": 1000, "seed": 4242, "area": 110,
+      "materials": ["concrete", "paint", "steel"],
+      "randomHue": true, "randomYaw": true, "sitOnGround": true,
+      "scale": { "min": [0.8, 0.8, 0.8], "max": [3.0, 6.0, 3.0] } }
+  ]
+}

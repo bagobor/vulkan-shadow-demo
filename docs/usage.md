@@ -34,6 +34,10 @@ moves the focus.
 --seed N             override a scatter block's RNG seed
 --shadow-size N      shadow cube face size, per light (default 512)
 --msaa N             1, 2, 4 or 8           (default 4)
+--lights N           animated point lights, 1-8 (default 3)
+--shadow-lights N    how many of them (the first ones) cast shadows, 0 to --lights
+                     (default: all). Past 5, multiview's 32-bit view mask is full
+                     and the shadow pass falls back to a pass per cube face
 --no-multiview       render the 6 shadow faces in 6 passes, not 1
 --no-transparent-shadows  transparent objects cast no shadow at all
 --no-shadow-softening     frosted materials cast sharp-edged shadows
@@ -60,7 +64,11 @@ moves the focus.
 --blades N           aperture blades, 0 = circular or 3 to 9 (default 0)
 --dof-debug N        0 final, 1 CoC, 2 near field, 3 behind, 4 tiles, 5 focus plane
 --depth-prepass      add a depth-only subpass before shading
---stats              report average GPU time per pass on exit
+--stats              report average GPU time per pass, and steady-state frame
+                     time, on exit
+--bench-repeat N     benchmarking: render each frame's shadow and scene passes N
+                     times, so the GPU stays saturated; --stats divides by N
+                     (see docs/performance.md)
 --no-vsync           prefer IMMEDIATE present mode
 --validation         force validation layers on
 --no-validation      force validation layers off

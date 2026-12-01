@@ -22,31 +22,32 @@ struct SceneUniforms {
     glm::vec4 cameraPos;
     // One entry per light. std140 gives a vec4 array a 16-byte stride, which is
     // what a float4 array gets in the shader, so these line up without padding.
-    glm::vec4 lightPos[kLightCount];    // xyz = position, w = shadow far plane
-    glm::vec4 lightColor[kLightCount];  // rgb = colour,   w = intensity
+    glm::vec4 lightPos[kMaxLights];    // xyz = position, w = shadow far plane
+    glm::vec4 lightColor[kMaxLights];  // rgb = colour,   w = intensity
     glm::vec4 ambient;     // rgb = colour,   w = intensity
     glm::vec4 fog;         // rgb = sky,      w = density
     glm::vec4 params;      // const bias, normal bias, pcf radius scale, transmittance on
     glm::vec4 frost;       // scatter radius scale, frosting ramp gain, unused, unused
     glm::vec4 screen;      // 1/extent.xy, backdrop top mip level, backdrop valid
     glm::vec4 tonemap;     // exposure, colour mode, unused, unused
+    glm::vec4 lights;      // live light count, shadow-casting count, unused, unused
 };
 
 // Must match ShadowUniforms in shaders/demo.slang. Six mat4s exceed the
 // 128-byte push constant size Vulkan guarantees, so they go in a UBO.
-// The scene shader's light loop and its float4 arrays are written out with a
-// literal count, because a Slang module cannot include this header. If the
-// count here changes, shaders/demo.slang has to change with it.
-static_assert(kLightCount == 3, "shaders/demo.slang hard-codes three lights");
+// The shader's float4 arrays are written out with a literal size, because a
+// Slang module cannot include this header. If kMaxLights changes,
+// shaders/demo.slang has to change with it.
+static_assert(kMaxLights == 8, "shaders/demo.slang sizes its light arrays for eight");
 
 struct ShadowUniforms {
     // Six faces per light, laid out light-major, so view index / 6 is the light
     // and view index % 6 is the face.
-    glm::mat4 faceViewProj[kLightCount * 6];
+    glm::mat4 faceViewProj[kMaxLights * 6];
     // xyz = that light's position, w = the shadow far plane. Here rather than in
     // the push block because the fragment stage needs whichever light the view
     // belongs to, and only the vertex stage knows the view index.
-    glm::vec4 lightPos[kLightCount];
+    glm::vec4 lightPos[kMaxLights];
 };
 
 // Must match MaterialUniforms in shaders/demo.slang: the texture-side half of
@@ -69,7 +70,7 @@ struct MaterialUniforms {
 
 // Must match ShadowPushConstants in shaders/demo.slang.
 struct ShadowPushConstants {
-    // Which of the kLightCount * 6 views this draw is for. Multiview reads the
+    // Which of the shadow-casting lights' six views this draw is for. Multiview reads the
     // same number from SV_ViewID instead and ignores this.
     uint32_t viewIndex;
 };
@@ -98,7 +99,8 @@ struct FrameContext {
     glm::mat4 view{1.0f};
     glm::mat4 proj{1.0f};
     glm::vec3 cameraPos{0.0f};
-    std::array<LightState, kLightCount> lights{};
+    // Only the first Config::lightCount entries are live.
+    std::array<LightState, kMaxLights> lights{};
     // Ambient and exposure are live: the UI owns them, so they arrive per frame
     // rather than sitting in the renderer's copy of the config.
     glm::vec3 ambientColor{0.42f, 0.52f, 0.72f};
@@ -218,9 +220,10 @@ public:
 private:
     static constexpr uint32_t kFramesInFlight = 2;
     static constexpr uint32_t kCubeFaceCount  = 6;
-    // Every light's six faces in one cube array, so the scene pass reaches them
-    // all through a single descriptor and (with multiview) one render pass.
-    static constexpr uint32_t kShadowViewCount = kLightCount * kCubeFaceCount;
+    // Every shadow-casting light's six faces in one cube array, so the scene
+    // pass reaches them all through a single descriptor and (with multiview)
+    // one render pass. The live count is shadowViewCount_.
+    static constexpr uint32_t kMaxShadowViews = kMaxLights * kCubeFaceCount;
     // Enough levels for the widest scatter worth allowing; past this the kernel
     // covers most of a cube face and the shadow has stopped meaning anything.
     static constexpr uint32_t kMaxShadowMipLevels = 8;
@@ -235,14 +238,14 @@ private:
         Image       scatter;
         VkImageView scatterCubeView   = VK_NULL_HANDLE;
         VkImageView scatterArrayView  = VK_NULL_HANDLE;
-        std::array<VkImageView, kShadowViewCount> scatterFaceViews{};
+        std::array<VkImageView, kMaxShadowViews> scatterFaceViews{};
         VkImageView cubeView = VK_NULL_HANDLE;   // for sampling in the scene pass
         // Multiview renders every face at once through one layered framebuffer;
         // the fallback path renders each face through its own.
         VkImageView   colorArrayView      = VK_NULL_HANDLE;
         VkFramebuffer layeredFramebuffer  = VK_NULL_HANDLE;
-        std::array<VkImageView, kShadowViewCount>   faceViews{};
-        std::array<VkFramebuffer, kShadowViewCount> framebuffers{};
+        std::array<VkImageView, kMaxShadowViews>   faceViews{};
+        std::array<VkFramebuffer, kMaxShadowViews> framebuffers{};
     };
 
     struct FrameResources {
@@ -411,6 +414,10 @@ private:
     VkFormat depthFormat_       = VK_FORMAT_UNDEFINED;
     VkFormat hdrFormat_         = VK_FORMAT_UNDEFINED;
     uint32_t shadowMipLevels_     = 1;
+    // Layers in the shadow cube array: six per shadow-casting light, and one
+    // cube's worth even with none, so the scene pass always has an image to
+    // bind (it is cleared and never sampled).
+    uint32_t shadowViewCount_     = 6;
     VkFormat shadowColorFormat_   = VK_FORMAT_R32_SFLOAT;
     VkFormat shadowScatterFormat_ = VK_FORMAT_UNDEFINED;
 

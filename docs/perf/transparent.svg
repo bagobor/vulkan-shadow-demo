@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="380" viewBox="0 0 720 380" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="720" height="380" rx="8" fill="#fcfcfb"/>
+<text x="64" y="24" font-size="15" font-weight="600" fill="#0b0b0b">GPU time vs transparent object count</text>
+<text x="64" y="42" font-size="12" fill="#52514e">Apple M5, MoltenVK, 1280x720, 4x MSAA, 512² shadow cubes; median of 5, GPU kept saturated; 3 shadow lights</text>
+<line x1="64" x2="530" y1="328.0" y2="328.0" stroke="#b9b8b2" stroke-width="1"/>
+<text x="56" y="332.0" font-size="11" text-anchor="end" fill="#52514e">0</text>
+<line x1="64" x2="530" y1="273.6" y2="273.6" stroke="#e4e3df" stroke-width="1"/>
+<text x="56" y="277.6" font-size="11" text-anchor="end" fill="#52514e">1</text>
+<line x1="64" x2="530" y1="219.2" y2="219.2" stroke="#e4e3df" stroke-width="1"/>
+<text x="56" y="223.2" font-size="11" text-anchor="end" fill="#52514e">2</text>
+<line x1="64" x2="530" y1="164.8" y2="164.8" stroke="#e4e3df" stroke-width="1"/>
+<text x="56" y="168.8" font-size="11" text-anchor="end" fill="#52514e">3</text>
+<line x1="64" x2="530" y1="110.4" y2="110.4" stroke="#e4e3df" stroke-width="1"/>
+<text x="56" y="114.4" font-size="11" text-anchor="end" fill="#52514e">4</text>
+<line x1="64" x2="530" y1="56.0" y2="56.0" stroke="#e4e3df" stroke-width="1"/>
+<text x="56" y="60.0" font-size="11" text-anchor="end" fill="#52514e">5</text>
+<text x="16" y="192.0" font-size="11" fill="#52514e" text-anchor="middle" transform="rotate(-90 16 192.0)">ms per frame</text>
+<line x1="64.0" x2="64.0" y1="328" y2="332" stroke="#b9b8b2"/>
+<text x="64.0" y="345" font-size="11" text-anchor="middle" fill="#52514e">1</text>
+<line x1="198.0" x2="198.0" y1="328" y2="332" stroke="#b9b8b2"/>
+<text x="198.0" y="345" font-size="11" text-anchor="middle" fill="#52514e">10</text>
+<line x1="262.0" x2="262.0" y1="328" y2="332" stroke="#b9b8b2"/>
+<text x="262.0" y="345" font-size="11" text-anchor="middle" fill="#52514e">30</text>
+<line x1="332.0" x2="332.0" y1="328" y2="332" stroke="#b9b8b2"/>
+<text x="332.0" y="345" font-size="11" text-anchor="middle" fill="#52514e">100</text>
+<line x1="396.0" x2="396.0" y1="328" y2="332" stroke="#b9b8b2"/>
+<text x="396.0" y="345" font-size="11" text-anchor="middle" fill="#52514e">300</text>
+<line x1="466.1" x2="466.1" y1="328" y2="332" stroke="#b9b8b2"/>
+<text x="466.1" y="345" font-size="11" text-anchor="middle" fill="#52514e">1k</text>
+<line x1="530.0" x2="530.0" y1="328" y2="332" stroke="#b9b8b2"/>
+<text x="530.0" y="345" font-size="11" text-anchor="middle" fill="#52514e">3k</text>
+<text x="297.0" y="368" font-size="11" text-anchor="middle" fill="#52514e">boxes (log scale)</text>
+<path d="M64.0,267.3 L198.0,266.6 L262.0,268.6 L332.0,265.9 L396.0,259.3 L466.1,234.9 L530.0,148.5" fill="none" stroke="#2a78d6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="64.0" cy="267.3" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"><title>clear glass: 1 -> 1.12 ms</title></circle>
+<circle cx="198.0" cy="266.6" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"><title>clear glass: 10 -> 1.13 ms</title></circle>
+<circle cx="262.0" cy="268.6" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"><title>clear glass: 30 -> 1.09 ms</title></circle>
+<circle cx="332.0" cy="265.9" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"><title>clear glass: 100 -> 1.14 ms</title></circle>
+<circle cx="396.0" cy="259.3" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"><title>clear glass: 300 -> 1.26 ms</title></circle>
+<circle cx="466.1" cy="234.9" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"><title>clear glass: 1k -> 1.71 ms</title></circle>
+<circle cx="530.0" cy="148.5" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"><title>clear glass: 3k -> 3.30 ms</title></circle>
+<path d="M64.0,247.5 L198.0,246.5 L262.0,245.9 L332.0,243.4 L396.0,235.3 L466.1,202.4 L530.0,113.3" fill="none" stroke="#eb6834" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="64.0" cy="247.5" r="4" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"><title>frosted glass: 1 -> 1.48 ms</title></circle>
+<circle cx="198.0" cy="246.5" r="4" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"><title>frosted glass: 10 -> 1.50 ms</title></circle>
+<circle cx="262.0" cy="245.9" r="4" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"><title>frosted glass: 30 -> 1.51 ms</title></circle>
+<circle cx="332.0" cy="243.4" r="4" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"><title>frosted glass: 100 -> 1.55 ms</title></circle>
+<circle cx="396.0" cy="235.3" r="4" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"><title>frosted glass: 300 -> 1.70 ms</title></circle>
+<circle cx="466.1" cy="202.4" r="4" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"><title>frosted glass: 1k -> 2.31 ms</title></circle>
+<circle cx="530.0" cy="113.3" r="4" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"><title>frosted glass: 3k -> 3.95 ms</title></circle>
+<path d="M64.0,267.7 L198.0,268.6 L262.0,268.8 L332.0,269.6 L396.0,266.9 L466.1,261.5 L530.0,248.6" fill="none" stroke="#1baf7a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="64.0" cy="267.7" r="4" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"><title>opaque (reference): 1 -> 1.11 ms</title></circle>
+<circle cx="198.0" cy="268.6" r="4" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"><title>opaque (reference): 10 -> 1.09 ms</title></circle>
+<circle cx="262.0" cy="268.8" r="4" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"><title>opaque (reference): 30 -> 1.09 ms</title></circle>
+<circle cx="332.0" cy="269.6" r="4" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"><title>opaque (reference): 100 -> 1.07 ms</title></circle>
+<circle cx="396.0" cy="266.9" r="4" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"><title>opaque (reference): 300 -> 1.12 ms</title></circle>
+<circle cx="466.1" cy="261.5" r="4" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"><title>opaque (reference): 1k -> 1.22 ms</title></circle>
+<circle cx="530.0" cy="248.6" r="4" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"><title>opaque (reference): 3k -> 1.46 ms</title></circle>
+<rect x="542" y="104.3" width="10" height="10" rx="2" fill="#eb6834"/>
+<text x="558" y="113.3" font-size="11" fill="#0b0b0b">frosted glass</text>
+<text x="558" y="126.3" font-size="11" fill="#52514e">3.95 ms</text>
+<rect x="542" y="139.5" width="10" height="10" rx="2" fill="#2a78d6"/>
+<text x="558" y="148.5" font-size="11" fill="#0b0b0b">clear glass</text>
+<text x="558" y="161.5" font-size="11" fill="#52514e">3.30 ms</text>
+<rect x="542" y="239.6" width="10" height="10" rx="2" fill="#1baf7a"/>
+<text x="558" y="248.6" font-size="11" fill="#0b0b0b">opaque (reference)</text>
+<text x="558" y="261.6" font-size="11" fill="#52514e">1.46 ms</text>
+</svg>

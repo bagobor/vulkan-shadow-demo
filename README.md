@@ -85,7 +85,7 @@ Add `-DVSD_SAMPLE_MODELS=ON` to download the Khronos sample models that the
 | [Scene files and materials](docs/scenes-and-materials.md) | The JSON scene format and the material model |
 | [Shaders](docs/shaders.md) | Technique annotations, pipeline interfaces and Slang notes |
 | [The controls panel](docs/ui.md) | How the ImGui panel fits into the renderer |
-| [Performance](docs/performance.md) | Measurements of the depth prepass and multiview |
+| [Performance](docs/performance.md) | How cost scales with objects, lights, shadow-casting lights, transparency and materials; the depth prepass and multiview measured |
 
 The design iterations for [click-to-pick](docs/picker-design.md) and
 [depth of field](docs/dof-design.md) are kept alongside.

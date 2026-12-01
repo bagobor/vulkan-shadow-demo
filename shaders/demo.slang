@@ -45,9 +45,9 @@ struct SceneUniforms
     float4x4 view;
     float4x4 proj;
     float4   cameraPos;   // xyz = eye position
-    // One entry per light; kLightCount must match src/config.hpp.
-    float4   lightPos[3];    // xyz = light position, w = shadow far plane
-    float4   lightColor[3];  // rgb = colour,         w = intensity
+    // Sized for kMaxLights in src/config.hpp; `lights` says how many are live.
+    float4   lightPos[8];    // xyz = light position, w = shadow far plane
+    float4   lightColor[8];  // rgb = colour,         w = intensity
     float4   ambient;     // rgb = colour,         w = intensity
     float4   fog;         // rgb = sky colour,     w = density
     float4   params;      // x = const bias, y = normal bias, z = pcf radius, w = tinting on
@@ -56,15 +56,16 @@ struct SceneUniforms
     float4   screen;      // xy = 1 / render extent, z = backdrop top mip level,
                           // w = 1 when the backdrop holds this frame's scene
     float4   tonemap;     // x = exposure, y = ColorMode (0 sRGB, 1 scRGB, 2 HDR10)
+    float4   lights;      // x = live light count, y = how many of the first ones cast shadows
 };
 
-// Must match ShadowUniforms in src/renderer.hpp. Eighteen mat4s go nowhere near
+// Must match ShadowUniforms in src/renderer.hpp. Up to 48 mat4s go nowhere near
 // the 128-byte push constant size Vulkan guarantees, so they live in a uniform
 // buffer. Laid out light-major: view / 6 is the light, view % 6 the face.
 struct ShadowUniforms
 {
-    float4x4 faceViewProj[18];
-    float4   lightPos[3];   // xyz = that light's position, w = far plane
+    float4x4 faceViewProj[48];
+    float4   lightPos[8];   // xyz = that light's position, w = far plane
 };
 
 // Must match ShadowPushConstants in src/renderer.hpp.
@@ -757,10 +758,12 @@ float4 shadeScene(SceneVaryings input)
                                    ? surfaceTransmittance(input.color.rgb, input.color.a)
                                    : float3(1.0);
 
-    // Every light contributes its own BRDF evaluation and its own shadow
-    // lookup, into its own slice of the shadow cube array.
+    // Every light contributes its own BRDF evaluation; each shadow-casting
+    // one also its own lookup, into its own slice of the shadow cube array.
+    uint lightCount       = (uint)ubo.lights.x;
+    uint shadowLightCount = (uint)ubo.lights.y;
     float3 direct = float3(0.0);
-    for (uint light = 0; light < 3; ++light)
+    for (uint light = 0; light < lightCount; ++light)
     {
         float3 toLight  = ubo.lightPos[light].xyz - input.worldPosition;
         float  distance = length(toLight);
@@ -777,7 +780,7 @@ float4 shadeScene(SceneVaryings input)
                       (1.0 + 0.014 * distance + 0.0007 * distance * distance);
 
         float3 shadow =
-            (ndotl > 0.0)
+            (ndotl > 0.0 && light < shadowLightCount)
                 ? shadowFactor(light, input.worldPosition, N, ndotl, selfTransmittance)
                 : float3(1.0);
 

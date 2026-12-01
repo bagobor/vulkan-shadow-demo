@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="380" viewBox="0 0 720 380" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="720" height="380" rx="8" fill="#fcfcfb"/>
+<text x="64" y="24" font-size="15" font-weight="600" fill="#0b0b0b">Frame time vs material count</text>
+<text x="64" y="42" font-size="12" fill="#52514e">wall clock per frame, CPU included; Apple M5, MoltenVK, 1280x720, 4x MSAA, 512² shadow cubes; median of 5, GPU kept saturated</text>
+<line x1="64" x2="530" y1="328.0" y2="328.0" stroke="#b9b8b2" stroke-width="1"/>
+<text x="56" y="332.0" font-size="11" text-anchor="end" fill="#52514e">0</text>
+<line x1="64" x2="530" y1="273.6" y2="273.6" stroke="#e4e3df" stroke-width="1"/>
+<text x="56" y="277.6" font-size="11" text-anchor="end" fill="#52514e">0.4</text>
+<line x1="64" x2="530" y1="219.2" y2="219.2" stroke="#e4e3df" stroke-width="1"/>
+<text x="56" y="223.2" font-size="11" text-anchor="end" fill="#52514e">0.8</text>
+<line x1="64" x2="530" y1="164.8" y2="164.8" stroke="#e4e3df" stroke-width="1"/>
+<text x="56" y="168.8" font-size="11" text-anchor="end" fill="#52514e">1.2</text>
+<line x1="64" x2="530" y1="110.4" y2="110.4" stroke="#e4e3df" stroke-width="1"/>
+<text x="56" y="114.4" font-size="11" text-anchor="end" fill="#52514e">1.6</text>
+<line x1="64" x2="530" y1="56.0" y2="56.0" stroke="#e4e3df" stroke-width="1"/>
+<text x="56" y="60.0" font-size="11" text-anchor="end" fill="#52514e">2</text>
+<text x="16" y="192.0" font-size="11" fill="#52514e" text-anchor="middle" transform="rotate(-90 16 192.0)">ms per frame</text>
+<line x1="64.0" x2="64.0" y1="328" y2="332" stroke="#b9b8b2"/>
+<text x="64.0" y="345" font-size="11" text-anchor="middle" fill="#52514e">1</text>
+<line x1="157.2" x2="157.2" y1="328" y2="332" stroke="#b9b8b2"/>
+<text x="157.2" y="345" font-size="11" text-anchor="middle" fill="#52514e">4</text>
+<line x1="250.4" x2="250.4" y1="328" y2="332" stroke="#b9b8b2"/>
+<text x="250.4" y="345" font-size="11" text-anchor="middle" fill="#52514e">16</text>
+<line x1="343.6" x2="343.6" y1="328" y2="332" stroke="#b9b8b2"/>
+<text x="343.6" y="345" font-size="11" text-anchor="middle" fill="#52514e">64</text>
+<line x1="436.8" x2="436.8" y1="328" y2="332" stroke="#b9b8b2"/>
+<text x="436.8" y="345" font-size="11" text-anchor="middle" fill="#52514e">256</text>
+<line x1="530.0" x2="530.0" y1="328" y2="332" stroke="#b9b8b2"/>
+<text x="530.0" y="345" font-size="11" text-anchor="middle" fill="#52514e">1.024k</text>
+<text x="297.0" y="368" font-size="11" text-anchor="middle" fill="#52514e">materials (log scale)</text>
+<path d="M64.0,148.5 L157.2,150.2 L250.4,148.4 L343.6,150.6 L436.8,147.2 L530.0,148.4" fill="none" stroke="#2a78d6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="64.0" cy="148.5" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"><title>scene-file materials (untextured): 1 -> 1.32 ms</title></circle>
+<circle cx="157.2" cy="150.2" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"><title>scene-file materials (untextured): 4 -> 1.31 ms</title></circle>
+<circle cx="250.4" cy="148.4" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"><title>scene-file materials (untextured): 16 -> 1.32 ms</title></circle>
+<circle cx="343.6" cy="150.6" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"><title>scene-file materials (untextured): 64 -> 1.30 ms</title></circle>
+<circle cx="436.8" cy="147.2" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"><title>scene-file materials (untextured): 256 -> 1.33 ms</title></circle>
+<circle cx="530.0" cy="148.4" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"><title>scene-file materials (untextured): 1.024k -> 1.32 ms</title></circle>
+<path d="M64.0,146.1 L157.2,147.4 L250.4,150.5 L343.6,150.2 L436.8,136.6 L530.0,105.3" fill="none" stroke="#eb6834" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="64.0" cy="146.1" r="4" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"><title>glTF materials, untextured: 1 -> 1.34 ms</title></circle>
+<circle cx="157.2" cy="147.4" r="4" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"><title>glTF materials, untextured: 4 -> 1.33 ms</title></circle>
+<circle cx="250.4" cy="150.5" r="4" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"><title>glTF materials, untextured: 16 -> 1.31 ms</title></circle>
+<circle cx="343.6" cy="150.2" r="4" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"><title>glTF materials, untextured: 64 -> 1.31 ms</title></circle>
+<circle cx="436.8" cy="136.6" r="4" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"><title>glTF materials, untextured: 256 -> 1.41 ms</title></circle>
+<circle cx="530.0" cy="105.3" r="4" fill="#eb6834" stroke="#fcfcfb" stroke-width="2"><title>glTF materials, untextured: 1.024k -> 1.64 ms</title></circle>
+<path d="M64.0,142.3 L157.2,145.6 L250.4,141.3 L343.6,145.4 L436.8,133.7 L530.0,113.3" fill="none" stroke="#1baf7a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="64.0" cy="142.3" r="4" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"><title>glTF materials, textured: 1 -> 1.37 ms</title></circle>
+<circle cx="157.2" cy="145.6" r="4" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"><title>glTF materials, textured: 4 -> 1.34 ms</title></circle>
+<circle cx="250.4" cy="141.3" r="4" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"><title>glTF materials, textured: 16 -> 1.37 ms</title></circle>
+<circle cx="343.6" cy="145.4" r="4" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"><title>glTF materials, textured: 64 -> 1.34 ms</title></circle>
+<circle cx="436.8" cy="133.7" r="4" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"><title>glTF materials, textured: 256 -> 1.43 ms</title></circle>
+<circle cx="530.0" cy="113.3" r="4" fill="#1baf7a" stroke="#fcfcfb" stroke-width="2"><title>glTF materials, textured: 1.024k -> 1.58 ms</title></circle>
+<rect x="542" y="96.3" width="10" height="10" rx="2" fill="#eb6834"/>
+<text x="558" y="105.3" font-size="11" fill="#0b0b0b">glTF materials,</text>
+<text x="558" y="118.3" font-size="11" fill="#0b0b0b">untextured</text>
+<text x="558" y="131.3" font-size="11" fill="#52514e">1.64 ms</text>
+<rect x="542" y="143.3" width="10" height="10" rx="2" fill="#1baf7a"/>
+<text x="558" y="152.3" font-size="11" fill="#0b0b0b">glTF materials,</text>
+<text x="558" y="165.3" font-size="11" fill="#0b0b0b">textured</text>
+<text x="558" y="178.3" font-size="11" fill="#52514e">1.58 ms</text>
+<rect x="542" y="190.3" width="10" height="10" rx="2" fill="#2a78d6"/>
+<text x="558" y="199.3" font-size="11" fill="#0b0b0b">scene-file materials</text>
+<text x="558" y="212.3" font-size="11" fill="#0b0b0b">(untextured)</text>
+<text x="558" y="225.3" font-size="11" fill="#52514e">1.32 ms</text>
+</svg>

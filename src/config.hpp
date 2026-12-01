@@ -9,10 +9,13 @@
 
 namespace vsd {
 
-// Animated point lights, each casting its own omnidirectional shadow. They all
-// share one cube-array shadow map, so this is also how many six-face cubes the
-// shadow pass fills every frame.
-constexpr uint32_t kLightCount = 3;
+// Animated point lights. The uniform blocks are sized for the most the demo
+// allows; Config::lightCount says how many are live. The first
+// Config::shadowLightCount of them each cast an omnidirectional shadow, and
+// they all share one cube-array shadow map, so that is also how many six-face
+// cubes the shadow pass fills every frame. shaders/demo.slang has the same
+// maximum written out as a literal.
+constexpr uint32_t kMaxLights = 8;
 
 struct Config {
     uint32_t windowWidth  = 1600;
@@ -24,8 +27,16 @@ struct Config {
     uint32_t    boxCount  = 0;
     uint32_t    seed      = 0;
 
+    // Lights. --lights picks how many of the kMaxLights paths are live, and
+    // --shadow-lights how many of those (the first ones) cast shadows.
+    uint32_t lightCount       = 3;
+    uint32_t shadowLightCount = 3;
+
     // Shadows
-    bool     multiview      = true;   // one render pass for all 6 faces, if supported
+    // One render pass for every light's six faces, if supported. The view mask
+    // is 32 bits, so past five shadow-casting lights this falls back to one
+    // pass per face.
+    bool     multiview      = true;
     // Transparent objects cast partial, colour-tinted shadows via extra channels in
     // the shadow cube. Off => they cast nothing, and the cube stays R32_SFLOAT.
     bool     transparentShadows = true;
@@ -48,6 +59,12 @@ struct Config {
     // GPUs, so it is one flag away.
     bool     depthPrepass   = false;  // depth-only subpass before shading
     bool     stats          = false;  // report per-pass GPU time on exit
+    // Benchmarking only: record the shadow passes, then the scene pass, this
+    // many times per presented frame. The window system paces presentation
+    // whatever the present mode, so a light frame leaves the GPU idle and its
+    // clocks drop; repeating the work keeps it saturated. --stats divides
+    // by this, so it still reports the cost of one frame.
+    uint32_t benchRepeat    = 1;
     // Per cube face, per light. Three lights means eighteen faces, so this is
     // deliberately lower than a single-light renderer would pick: at 1024 the
     // cube array alone would be 300 MB across both frames in flight.

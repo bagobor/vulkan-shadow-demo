@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="380" viewBox="0 0 720 380" font-family="-apple-system, Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="720" height="380" rx="8" fill="#fcfcfb"/>
+<text x="64" y="24" font-size="15" font-weight="600" fill="#0b0b0b">Frame time vs object count</text>
+<text x="64" y="42" font-size="12" fill="#52514e">wall clock per frame, CPU included; Apple M5, MoltenVK, 1280x720, 4x MSAA, 512² shadow cubes; median of 5, GPU kept saturated</text>
+<line x1="64" x2="530" y1="328.0" y2="328.0" stroke="#b9b8b2" stroke-width="1"/>
+<text x="56" y="332.0" font-size="11" text-anchor="end" fill="#52514e">0</text>
+<line x1="64" x2="530" y1="273.6" y2="273.6" stroke="#e4e3df" stroke-width="1"/>
+<text x="56" y="277.6" font-size="11" text-anchor="end" fill="#52514e">4</text>
+<line x1="64" x2="530" y1="219.2" y2="219.2" stroke="#e4e3df" stroke-width="1"/>
+<text x="56" y="223.2" font-size="11" text-anchor="end" fill="#52514e">8</text>
+<line x1="64" x2="530" y1="164.8" y2="164.8" stroke="#e4e3df" stroke-width="1"/>
+<text x="56" y="168.8" font-size="11" text-anchor="end" fill="#52514e">12</text>
+<line x1="64" x2="530" y1="110.4" y2="110.4" stroke="#e4e3df" stroke-width="1"/>
+<text x="56" y="114.4" font-size="11" text-anchor="end" fill="#52514e">16</text>
+<line x1="64" x2="530" y1="56.0" y2="56.0" stroke="#e4e3df" stroke-width="1"/>
+<text x="56" y="60.0" font-size="11" text-anchor="end" fill="#52514e">20</text>
+<text x="16" y="192.0" font-size="11" fill="#52514e" text-anchor="middle" transform="rotate(-90 16 192.0)">ms per frame</text>
+<line x1="64.0" x2="64.0" y1="328" y2="332" stroke="#b9b8b2"/>
+<text x="64.0" y="345" font-size="11" text-anchor="middle" fill="#52514e">100</text>
+<line x1="138.1" x2="138.1" y1="328" y2="332" stroke="#b9b8b2"/>
+<text x="138.1" y="345" font-size="11" text-anchor="middle" fill="#52514e">300</text>
+<line x1="219.3" x2="219.3" y1="328" y2="332" stroke="#b9b8b2"/>
+<text x="219.3" y="345" font-size="11" text-anchor="middle" fill="#52514e">1k</text>
+<line x1="293.4" x2="293.4" y1="328" y2="332" stroke="#b9b8b2"/>
+<text x="293.4" y="345" font-size="11" text-anchor="middle" fill="#52514e">3k</text>
+<line x1="374.7" x2="374.7" y1="328" y2="332" stroke="#b9b8b2"/>
+<text x="374.7" y="345" font-size="11" text-anchor="middle" fill="#52514e">10k</text>
+<line x1="448.8" x2="448.8" y1="328" y2="332" stroke="#b9b8b2"/>
+<text x="448.8" y="345" font-size="11" text-anchor="middle" fill="#52514e">30k</text>
+<line x1="530.0" x2="530.0" y1="328" y2="332" stroke="#b9b8b2"/>
+<text x="530.0" y="345" font-size="11" text-anchor="middle" fill="#52514e">100k</text>
+<text x="297.0" y="368" font-size="11" text-anchor="middle" fill="#52514e">opaque boxes (log scale)</text>
+<path d="M64.0,312.3 L138.1,311.9 L219.3,310.2 L293.4,306.8 L374.7,295.4 L448.8,260.6 L530.0,133.4" fill="none" stroke="#2a78d6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="64.0" cy="312.3" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"><title>opaque boxes: 100 -> 1.16 ms</title></circle>
+<circle cx="138.1" cy="311.9" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"><title>opaque boxes: 300 -> 1.19 ms</title></circle>
+<circle cx="219.3" cy="310.2" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"><title>opaque boxes: 1k -> 1.31 ms</title></circle>
+<circle cx="293.4" cy="306.8" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"><title>opaque boxes: 3k -> 1.56 ms</title></circle>
+<circle cx="374.7" cy="295.4" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"><title>opaque boxes: 10k -> 2.40 ms</title></circle>
+<circle cx="448.8" cy="260.6" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"><title>opaque boxes: 30k -> 4.95 ms</title></circle>
+<circle cx="530.0" cy="133.4" r="4" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"><title>opaque boxes: 100k -> 14.31 ms</title></circle>
+<rect x="542" y="124.4" width="10" height="10" rx="2" fill="#2a78d6"/>
+<text x="558" y="133.4" font-size="11" fill="#0b0b0b">opaque boxes</text>
+<text x="558" y="146.4" font-size="11" fill="#52514e">14.31 ms</text>
+</svg>
