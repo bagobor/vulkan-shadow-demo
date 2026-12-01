@@ -2,7 +2,7 @@
 #
 #   emcmake cmake -S web -B build-web -G Ninja
 #   cmake --build build-web
-#   python3 -m http.server -d build-web/site 8080
+#   scripts/serve-web.py            (add --https --lan for other devices)
 #
 # The output in build-web/site is a static page: index.html, demo.js,
 # demo.wasm and demo.data (scene files, the committed model and the WGSL).

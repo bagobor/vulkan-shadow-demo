@@ -60,11 +60,18 @@ cmake --build build-web
 ```
 
 ```bash
-python3 -m http.server -d build-web/site 8080
+scripts/serve-web.py
 ```
 
-Then open <http://localhost:8080/>. WebGPU needs a secure context, which
-`localhost` is; from another machine on the network, serve over HTTPS.
+Then open <http://localhost:8080/>. Browsers only offer WebGPU on secure
+pages: `https`, or `http` on `localhost`. Over plain `http` from another
+machine, `navigator.gpu` does not exist and the page says so. To test from a
+phone or another computer, serve over HTTPS with a self-signed certificate
+made for this machine's addresses, and accept the browser's warning once:
+
+```bash
+scripts/serve-web.py --https --lan
+```
 
 The [Web demo workflow](../.github/workflows/pages.yml) builds the page on
 every pull request and publishes it to GitHub Pages from `main`.

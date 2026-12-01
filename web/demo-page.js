@@ -168,9 +168,15 @@ const modelsReady = downloadModels();
 
 // --------------------------------------------------------- the Emscripten module
 
-if (!navigator.gpu) {
+if (!window.isSecureContext) {
+    // Browsers hide navigator.gpu on plain-HTTP pages other than localhost,
+    // which is how a dev server reached over the LAN looks.
+    fatal(`WebGPU only runs on secure pages, and ${window.location.origin} is not one. ` +
+          'Open the page over HTTPS, or from localhost on the machine serving it.');
+} else if (!navigator.gpu) {
     fatal('This browser has no WebGPU. Try a recent Chrome, Edge or Firefox, ' +
-          'or Safari 26 or later.');
+          'or Safari 26 or later. On Linux, Chrome may need WebGPU turned on in ' +
+          'chrome://flags (#enable-unsafe-webgpu).');
 } else {
     window.Module = {
         arguments: args,
