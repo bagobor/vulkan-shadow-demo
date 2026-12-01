@@ -1,0 +1,17 @@
+{
+  "name": "FlightHelmet",
+
+  "materials": {
+    "floor": { "color": [0.50, 0.51, 0.54], "metallic": 0.0, "roughness": 0.88 }
+  },
+
+  "objects": [
+    { "primitive": "plane", "material": "floor", "scale": [220, 1, 220], "grid": true },
+
+    "The Khronos FlightHelmet: six materials over leather, glass, rubber, metal and",
+    "wood, all textured. A .gltf with its textures beside it rather than a .glb,",
+    "so it is fetched with scripts/fetch-sample-model.sh FlightHelmet.",
+    { "model": "../models/gltf/FlightHelmet/FlightHelmet.gltf", "position": [0, 0, 0],
+      "rotation": [0, 30, 0], "scale": [40, 40, 40] }
+  ]
+}

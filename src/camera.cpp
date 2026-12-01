@@ -15,7 +15,24 @@ constexpr float kFarPlane       = 800.0f;
 
 Camera::Camera() { reset(); }
 
+void Camera::aimAt(const glm::vec3& target) {
+    target_ = target;
+    reset();
+}
+
+void Camera::startAt(const glm::vec3& position) {
+    fixedStart_    = true;
+    startPosition_ = position;
+    reset();
+}
+
 void Camera::reset() {
+    if (fixedStart_) {
+        orbiting_ = false;
+        position_ = startPosition_;
+        faceTarget();
+        return;
+    }
     orbiting_   = true;
     orbitAngle_ = 0.6f;
     position_   = {std::cos(orbitAngle_) * orbitRadius_, orbitHeight_,
@@ -27,13 +44,20 @@ glm::vec3 Camera::forward() const {
             std::cos(pitch_) * std::sin(yaw_)};
 }
 
+void Camera::faceTarget() {
+    const glm::vec3 toTarget = glm::normalize(target_ - position_);
+    yaw_ = std::atan2(toTarget.z, toTarget.x);
+    // Clamped like mouse look: straight up or down has no yaw, and lookAt()
+    // with a +Y up vector has no answer there either.
+    pitch_ = std::clamp(std::asin(std::clamp(toTarget.y, -1.0f, 1.0f)), -kPitchLimit,
+                        kPitchLimit);
+}
+
 void Camera::takeManualControl() {
     if (!orbiting_) return;
     orbiting_ = false;
     // Continue from wherever the orbit had us, so control doesn't snap.
-    const glm::vec3 toTarget = glm::normalize(target_ - position_);
-    yaw_   = std::atan2(toTarget.z, toTarget.x);
-    pitch_ = std::asin(std::clamp(toTarget.y, -1.0f, 1.0f));
+    faceTarget();
 }
 
 void Camera::update(float dt, const CameraInput& input) {
@@ -61,7 +85,7 @@ void Camera::update(float dt, const CameraInput& input) {
     position_ += right * input.move.x * speed;
     position_ += glm::vec3(0.0f, 1.0f, 0.0f) * input.move.y * speed;
     // Don't let the camera sink through the ground plane.
-    position_.y = std::max(position_.y, 0.6f);
+    position_.y = std::max(position_.y, kCameraMinHeight);
 }
 
 glm::mat4 Camera::view() const {

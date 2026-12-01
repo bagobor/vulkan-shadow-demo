@@ -22,8 +22,16 @@ compiled to SPIR-V.
 | ![material test](docs/materials.png) | ![transparent shadows](docs/transparency.png) | ![depth of field](docs/depth-of-field.png) |
 | Metallic and roughness sweeps | Partial shadows from transparent objects | Depth of field, Miniature format |
 
-More screenshots, with what each one shows, are in the
-[gallery](docs/features.md#gallery).
+The three most widely used Khronos glTF sample models, rendered by the demo
+under its own three shadow-casting lights:
+
+| | | |
+| --- | --- | --- |
+| ![DamagedHelmet](docs/damaged-helmet.png) | ![FlightHelmet](docs/flight-helmet.png) | ![Sponza](docs/sponza.jpg) |
+| DamagedHelmet: all five texture maps, emissive glyphs | FlightHelmet: six textured materials, glass lenses | Sponza: 262k triangles, 69 textures |
+
+More screenshots, with what each one shows and how to reproduce them, are in
+the [gallery](docs/features.md#gallery).
 
 ## Features
 
@@ -54,8 +62,10 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build
 ```
 
 Add `-DVSD_SAMPLE_MODELS=ON` to download the Khronos sample models that the
-`textured` and `variants` scenes use. Pick a scene with `--scene NAME`, for
-example `--scene materials`.
+`textured`, `variants` and `damaged-helmet` scenes use, and run
+`scripts/fetch-sample-model.sh FlightHelmet Sponza` for the `flight-helmet` and
+`sponza` scenes. Pick a scene with `--scene NAME`, for example
+`--scene materials`, and a fixed viewpoint with `--camera X,Y,Z --look-at X,Y,Z`.
 
 `WASD` moves, the right mouse button looks around, left click picks an object,
 `F1` toggles the controls panel and `Esc` quits.
@@ -87,5 +97,12 @@ the [MIT License](LICENSE). Libraries fetched at configure time (GLFW, GLM,
 nlohmann/json, cgltf, stb_image, Dear ImGui, Slang) and the optional Khronos
 sample models keep their own licenses. The variants screenshot shows the Khronos
 [ChronographWatch](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/ChronographWatch)
-sample asset, licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/);
-its full credit is in the [gallery](docs/features.md#gallery).
+sample asset, licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+The model screenshots show the Khronos
+[DamagedHelmet](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/DamagedHelmet)
+(CC BY 4.0, with CC BY-NC 4.0 for the earlier version it rebuilds),
+[FlightHelmet](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/FlightHelmet)
+(CC0) and Crytek's
+[Sponza](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Sponza)
+(CRYENGINE Limited License Agreement). Full credits are in the
+[gallery](docs/features.md#gallery).

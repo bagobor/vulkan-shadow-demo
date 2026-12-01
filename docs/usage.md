@@ -12,7 +12,7 @@
 | Hold right mouse | Look around |
 | `Shift` | Move faster |
 | `Space` | Pause/resume the light animation |
-| `R` | Reset to the orbiting camera |
+| `R` | Reset the camera to its start: the orbit, or the `--camera` view |
 | `P` | Write `screenshot.bmp` |
 | `F1` | Show/hide the controls panel |
 | `Esc` | Quit |
@@ -40,6 +40,8 @@ moves the focus.
 --frost-radius N     scatter width at full frosting, in shadow texels (default 40;
                      clamped up to 2x the PCF kernel, 0 or less means off)
 --hdr                present in an HDR colour space if the surface offers one
+--camera X,Y,Z       start the camera here, still, instead of orbiting
+--look-at X,Y,Z      point the camera faces (default 0,3,0, the orbit's target)
 --no-ui              do not draw the ImGui panel
 --animation-time N   hold the glTF animation clock at N seconds
 --exposure N         linear exposure applied before the tonemap curve (default 1)
@@ -74,3 +76,26 @@ keypress landing on the window cannot perturb the capture. That combination also
 ```bash
 ./build/vulkan_shadow_demo --validation --frames 60 --screenshot out.bmp
 ```
+
+## Camera
+
+By default the camera orbits the origin, 58 m out and 22 m up, facing a point
+3 m above the ground, and the first movement or look input takes over from
+wherever it has got to. `--camera X,Y,Z` replaces the orbit with a fixed start:
+the camera sits at that point, faces `--look-at` (or the orbit's target when
+that is absent) and holds still until you move it. `--look-at` on its own keeps
+the orbit and changes only what it faces. `R` returns to whichever start was
+given.
+
+A fixed start is what makes a capture of a model framable, since the orbit
+puts the camera wherever the frame count leaves it:
+
+```bash
+./build/vulkan_shadow_demo --scene sponza --camera 42,9,0 --look-at -40,13,0 \
+    --exposure 2.4 --no-ui --frames 450 --screenshot sponza.bmp
+```
+
+The frame count still matters there, because it moves the lights. Both points
+are in world metres, Y up. The height has to be at least 0.6, the ground clamp
+that manual movement applies, or the first frame would lift the camera and the
+capture would not be the view asked for; the two points also have to differ.

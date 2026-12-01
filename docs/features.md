@@ -110,3 +110,60 @@ from *Chronograph Watch Mudmaster* by graphiccompressor, licensed
 render of it under this demo's own materials and lighting. The asset itself is
 downloaded rather than committed, as described under
 [Build and run](building.md#build-and-run).
+
+### Khronos sample models
+
+The three most widely used Khronos glTF sample models, each in its own scene
+and captured from a fixed viewpoint (see [Camera](usage.md#camera)). The
+`damaged-helmet` scene needs `-DVSD_SAMPLE_MODELS=ON`; the other two need
+`scripts/fetch-sample-model.sh FlightHelmet Sponza`, because they ship as a
+`.gltf` with separate textures rather than a single `.glb`.
+
+`damaged-helmet`: one material carrying all five maps, its emissive map lighting
+only the glyphs on the side panel.
+
+```bash
+./build/vulkan_shadow_demo --scene damaged-helmet --camera 14,10.5,17 --look-at 0,8,0 \
+    --no-ui --frames 60 --screenshot damaged-helmet.bmp
+```
+
+![DamagedHelmet](damaged-helmet.png)
+
+`flight-helmet`: six textured materials over leather, rubber, metal, wood and
+the glass of the goggles, with the stand's shadow thrown across the floor by
+the green light.
+
+```bash
+./build/vulkan_shadow_demo --scene flight-helmet --camera 30,20,25 --look-at 0,13,0 \
+    --no-ui --frames 300 --screenshot flight-helmet.bmp
+```
+
+![FlightHelmet](flight-helmet.png)
+
+`sponza`: the atrium at five times its authored size, so the three lights sweep
+the courtyard at roughly gallery height; 262,279 triangles and 69 textures. Its
+foliage and chains use `alphaMode: MASK`, which this renderer draws opaque (see
+[glTF models](gltf.md#gltf-20-models)), so the viewpoint stays down the middle
+of the courtyard.
+
+```bash
+./build/vulkan_shadow_demo --scene sponza --camera 42,9,0 --look-at -40,13,0 \
+    --exposure 2.4 --no-ui --frames 450 --screenshot sponza.bmp
+```
+
+![Sponza](sponza.jpg)
+
+Credits: [DamagedHelmet](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/DamagedHelmet)
+is © 2018 ctxwing, a rebuild of *Battle Damaged Sci-fi Helmet* © 2016
+theblueturtle_, licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+and, for the earlier version,
+[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/).
+[FlightHelmet](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/FlightHelmet),
+converted from Maya by Gary Hsu, is
+[CC0](https://creativecommons.org/publicdomain/zero/1.0/).
+[Sponza](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Sponza)
+is © 2016 Crytek under the
+[CRYENGINE Limited License Agreement](https://www.cryengine.com/ce-terms). The
+images are renders under this demo's own lighting; the assets themselves are
+downloaded, not committed.
+

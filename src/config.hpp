@@ -4,6 +4,7 @@
 #include "vk_common.hpp"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace vsd {
@@ -65,6 +66,12 @@ struct Config {
     // Linear scale applied before the tonemap curve. 1 reproduces the exposure
     // the per-fragment tonemap used to give.
     float exposure  = 1.0f;
+
+    // Camera. Without --camera the view orbits the scene; with it the view starts
+    // at that point, still, until input takes over. --look-at is what either
+    // one faces (the orbit's default target when absent). R returns here.
+    std::optional<glm::vec3> cameraPosition;
+    std::optional<glm::vec3> cameraLookAt;
 
     // Starting values for the controls in the UI, which owns them from then on.
     glm::vec3 ambientColor{0.42f, 0.52f, 0.72f};
