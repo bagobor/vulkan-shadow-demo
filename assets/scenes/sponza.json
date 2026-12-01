@@ -1,0 +1,13 @@
+{
+  "name": "Sponza",
+
+  "objects": [
+    "The Khronos Sponza atrium at five times its authored size, so the three",
+    "lights sweep the courtyard at about gallery height. No ground plane: the",
+    "atrium brings its own floor. The orbit runs through its walls, so view it",
+    "from inside, e.g. --camera 42,9,0 --look-at -40,13,0 --exposure 2.4.",
+    "Fetch it with scripts/fetch-sample-model.sh Sponza.",
+    { "model": "../models/gltf/Sponza/Sponza.gltf", "position": [0, 0, 0],
+      "rotation": [0, 0, 0], "scale": [5, 5, 5] }
+  ]
+}

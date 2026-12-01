@@ -6,7 +6,8 @@ compile_commands.json
 .DS_Store
 # Dear ImGui writes the panel's position and size here at runtime.
 imgui.ini
-# Where -DVSD_SAMPLE_MODELS=ON puts the Khronos sample models. Downloaded, not
-# committed: 11 MB of third-party assets with their own licence.
+# Where -DVSD_SAMPLE_MODELS=ON and scripts/fetch-sample-model.sh put the Khronos
+# sample models. Downloaded, not committed: third-party assets with their own
+# licences.
 assets/models/gltf/
 .omx/

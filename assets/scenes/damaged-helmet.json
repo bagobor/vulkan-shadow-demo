@@ -1,0 +1,16 @@
+{
+  "name": "DamagedHelmet",
+
+  "materials": {
+    "floor": { "color": [0.50, 0.51, 0.54], "metallic": 0.0, "roughness": 0.88 }
+  },
+
+  "objects": [
+    { "primitive": "plane", "material": "floor", "scale": [220, 1, 220], "grid": true },
+
+    "The Khronos DamagedHelmet on its own: one material carrying all five maps.",
+    "Downloaded, not committed - configure with -DVSD_SAMPLE_MODELS=ON.",
+    { "model": "../models/gltf/DamagedHelmet.glb", "position": [0, 8, 0],
+      "rotation": [0, 0, 0], "scale": [7, 7, 7] }
+  ]
+}

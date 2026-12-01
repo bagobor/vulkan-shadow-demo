@@ -58,3 +58,16 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DVSD_SAMPLE_MODELS=ON
 That drops them into `assets/models/gltf/`, verified against pinned SHA-256
 hashes at a pinned upstream commit. Putting the `.glb` files there by hand works
 just as well.
+
+The `damaged-helmet` scene uses the same download. `flight-helmet` and `sponza`
+place models that ship as a `.gltf` with dozens of separate textures (46 MB and
+50 MB), which the single-file download does not cover; fetch them with
+
+```bash
+scripts/fetch-sample-model.sh FlightHelmet Sponza
+```
+
+which sparse-checks-out their `glTF/` folders at the same pinned commit into
+`assets/models/gltf/FlightHelmet/` and `assets/models/gltf/Sponza/`. FlightHelmet
+is CC0; Sponza is Crytek's, under the
+[CRYENGINE Limited License Agreement](https://www.cryengine.com/ce-terms).
