@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux (GCC)
+            os: ubuntu-24.04
+          - name: Windows (MSVC)
+            os: windows-2025
+          - name: macOS (Apple Clang)
+            os: macos-26
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build libvulkan-dev libglfw3-dev libglm-dev
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja vulkan-headers vulkan-loader molten-vk glfw glm
+
+      # Windows has no package manager source for the Vulkan headers and loader;
+      # the SDK also brings slangc. The runtime lets the CPU tests load vulkan-1.dll.
+      - name: Install the Vulkan SDK (Windows)
+        if: runner.os == 'Windows'
+        uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          install_runtime: true
+          cache: true
+          stripdown: true
+
+      # The sample models let the variant and shadow-twin tests run their model
+      # halves instead of reporting SKIPPED.
+      - name: Configure
+        shell: bash
+        run: >
+          cmake -S . -B build
+          ${{ runner.os != 'Windows' && '-G Ninja' || '' }}
+          -DCMAKE_BUILD_TYPE=Release
+          -DVSD_SAMPLE_MODELS=ON
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test
+        run: ctest --test-dir build --build-config Release --output-on-failure
