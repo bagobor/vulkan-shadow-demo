@@ -1690,3 +1690,10 @@ targets) would become named built-ins inside it rather than disappearing.
   which is the inverse transpose up to a determinant that normalisation cancels.
 - `slangc` is invoked with `-matrix-layout-column-major` so uniform-block
   matrices match GLM's memory layout.
+
+## License
+
+The code, shaders, scene files and the hand-written `monument.gltf` are under
+the [MIT License](LICENSE). Libraries fetched at configure time (GLFW, GLM,
+nlohmann/json, cgltf, stb_image, Dear ImGui, Slang) and the optional Khronos
+sample models keep their own licenses.
