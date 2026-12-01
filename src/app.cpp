@@ -149,6 +149,9 @@ App::App(const Config& config) : config_(config) {
     ambientIntensity_ = config_.ambientIntensity;
     exposure_         = config_.exposure;
     dof_              = config_.dof;
+    // Aim first: a fixed start faces whatever target is set when it is placed.
+    if (config_.cameraLookAt) camera_.aimAt(*config_.cameraLookAt);
+    if (config_.cameraPosition) camera_.startAt(*config_.cameraPosition);
     if (config_.animationTime >= 0.0f) {
         animationTime_   = config_.animationTime;
         animationPaused_ = true;

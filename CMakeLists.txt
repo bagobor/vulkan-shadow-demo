@@ -304,6 +304,17 @@ if(NOT MSVC)
 endif()
 add_test(NAME dof_lens COMMAND dof_lens_check)
 
+# CPU checks of the --camera / --look-at start views: a fixed start stays put
+# under a --frames run's empty input, faces its target, and is where R returns.
+add_executable(camera_check tests/camera_check.cpp src/camera.cpp)
+target_include_directories(camera_check PRIVATE src)
+target_link_libraries(camera_check PRIVATE Vulkan::Vulkan glm::glm)
+if(NOT MSVC)
+    target_compile_options(camera_check PRIVATE
+        -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+endif()
+add_test(NAME camera COMMAND camera_check)
+
 # CPU checks of animation sampling on keyframes a file controls: the loader
 # refusing times the evaluator's binary search cannot survive, and the evaluator
 # staying inside its arrays whatever it is handed. Writes its own glTF files, so

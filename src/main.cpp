@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "camera.hpp"
 #include "config.hpp"
 
 #include <algorithm>
@@ -29,6 +30,8 @@ void printUsage(const char* program) {
         << "  --no-refraction           frosted materials do not blur the view through them\n"
         << "  --hdr                     present in an HDR colour space if the surface offers one\n"
         << "  --exposure N              linear exposure before the tonemap curve (default 1)\n"
+        << "  --camera X,Y,Z            start the camera here, still, instead of orbiting\n"
+        << "  --look-at X,Y,Z           point the camera faces (default 0,3,0)\n"
         << "  --no-ui                   do not draw the ImGui panel\n"
         << "  --animation-time N        hold the glTF animation clock at N seconds\n"
         << "  --frost-radius N          scatter width at full frosting, in shadow texels\n"
@@ -83,6 +86,28 @@ bool parseFloat(const std::string& text, const char* option, float& out) {
     return true;
 }
 
+// Three comma-separated numbers, nothing else: "1,2.5,-3".
+bool parseVec3(const std::string& text, const char* option, glm::vec3& out) {
+    size_t start = 0;
+    for (int axis = 0; axis < 3; ++axis) {
+        const size_t comma = text.find(',', start);
+        const bool   last  = axis == 2;
+        if (last != (comma == std::string::npos)) break;
+        const std::string part = text.substr(start, last ? std::string::npos : comma - start);
+        size_t used = 0;
+        try {
+            out[axis] = std::stof(part, &used);
+        } catch (const std::exception&) {
+            break;
+        }
+        if (used != part.size() || !std::isfinite(out[axis])) break;
+        if (last) return true;
+        start = comma + 1;
+    }
+    std::cerr << "error: " << option << " expects X,Y,Z, got '" << text << "'\n";
+    return false;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -133,6 +158,13 @@ int main(int argc, char** argv) {
             config.screenshotPath = value;
         } else if (arg == "--animation-time") {
             if (!floatOption(config.animationTime)) return 1;
+        } else if (arg == "--camera" || arg == "--look-at") {
+            glm::vec3 point{0.0f};
+            if (!nextValue(argc, argv, i, arg.c_str(), value) ||
+                !parseVec3(value, arg.c_str(), point)) {
+                return 1;
+            }
+            (arg == "--camera" ? config.cameraPosition : config.cameraLookAt) = point;
         } else if (arg == "--no-ui") {
             config.ui = false;
         } else if (arg == "--hdr") {
@@ -213,6 +245,19 @@ int main(int argc, char** argv) {
     if (!(config.exposure > 0.0f) || config.exposure > 64.0f) {
         std::cerr << "error: --exposure must be greater than 0 and at most 64 (got "
                   << config.exposure << ")\n";
+        return 1;
+    }
+    // Manual movement keeps the camera above the ground plane, so a start below
+    // that line would be lifted on the first frame and the capture would not be
+    // the view asked for.
+    if (config.cameraPosition && config.cameraPosition->y < vsd::kCameraMinHeight) {
+        std::cerr << "error: --camera height must be at least " << vsd::kCameraMinHeight
+                  << " (got " << config.cameraPosition->y << ")\n";
+        return 1;
+    }
+    if (config.cameraPosition && config.cameraLookAt &&
+        glm::distance(*config.cameraPosition, *config.cameraLookAt) < 1e-3f) {
+        std::cerr << "error: --camera and --look-at name the same point\n";
         return 1;
     }
     if (dofCycleGiven && config.dofCycle <= 0) {
