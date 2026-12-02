@@ -1,5 +1,13 @@
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.21)
 project(vulkan_shadow_demo LANGUAGES CXX)
+
+# The renderer is the library target vsd::render (see docs/library.md); the
+# demo, the examples and the tests are built on top of it. Pulled into another
+# project with add_subdirectory() or FetchContent, only the library is built
+# unless these are switched on.
+option(VSD_BUILD_DEMO     "Build the vulkan_shadow_demo program" ${PROJECT_IS_TOP_LEVEL})
+option(VSD_BUILD_EXAMPLES "Build the examples that use vsd::render" ${PROJECT_IS_TOP_LEVEL})
+option(VSD_BUILD_TESTS    "Build the CPU checks run by ctest" ${PROJECT_IS_TOP_LEVEL})
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -14,8 +22,10 @@ find_package(Vulkan REQUIRED)
 
 include(FetchContent)
 
+if(VSD_BUILD_DEMO OR VSD_BUILD_EXAMPLES)
 find_package(glfw3 3.3 QUIET)
-if(NOT glfw3_FOUND)
+endif()
+if((VSD_BUILD_DEMO OR VSD_BUILD_EXAMPLES) AND NOT glfw3_FOUND AND NOT TARGET glfw)
     message(STATUS "glfw3 not found locally - fetching it")
     set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
     set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -27,6 +37,8 @@ if(NOT glfw3_FOUND)
     FetchContent_MakeAvailable(glfw)
 endif()
 
+# ImGui is only the demo's; the library draws no UI of its own.
+set(VSD_FETCH_IMGUI ${VSD_BUILD_DEMO})
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/Dependencies.cmake)
 
 # The Khronos sample models the texture and variant paths are written against.
@@ -35,6 +47,7 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/Dependencies.cmake)
 # and assets/scenes/variants.json look for them. Those two scenes are the only
 # ones that need this - every other scene committed here runs without it - and
 # both exit with a "no such file" on the placement if it is off.
+if(PROJECT_IS_TOP_LEVEL)
 option(VSD_SAMPLE_MODELS
        "Download the Khronos sample models the 'textured' and 'variants' scenes place"
        OFF)
@@ -62,11 +75,13 @@ if(VSD_SAMPLE_MODELS)
     vsd_fetch_sample_model(ChronographWatch
         8e875fcd83efb433afed9ef1c18b2c2b2e075e2bf48371cadfd2a3cf529f1aef)
 endif()
+endif()
 
 # Dear ImGui (fetched in cmake/Dependencies.cmake) ships no build system of its
 # own, so the sources and the two backends this build needs are compiled here.
 # Kept as its own target so its warnings do not have to satisfy this project's
 # -Wall -Wextra.
+if(VSD_BUILD_DEMO)
 add_library(imgui STATIC
     "${imgui_SOURCE_DIR}/imgui.cpp"
     "${imgui_SOURCE_DIR}/imgui_draw.cpp"
@@ -82,6 +97,7 @@ target_include_directories(imgui PUBLIC
 # is not, every Vulkan call in the backend is a null pointer. This project links
 # the loader and calls the prototypes directly, like the rest of the code.
 target_link_libraries(imgui PUBLIC Vulkan::Vulkan glfw)
+endif()
 
 # ------------------------------------------------------------ shader compiling
 # Shaders are written in Slang (https://github.com/shader-slang/slang) and
@@ -132,95 +148,139 @@ add_slang_shader(demo demo.slang)
 # Same source without the SV_ViewID entry point, for devices lacking multiview.
 add_slang_shader(demo_single demo.slang -DVSD_NO_MULTIVIEW)
 
-add_custom_target(shaders DEPENDS ${SPV_FILES})
+add_custom_target(vsd_shaders DEPENDS ${SPV_FILES})
 
-# --------------------------------------------------------------------- program
-add_executable(vulkan_shadow_demo
-    src/main.cpp
-    src/device.cpp
-    src/swapchain.cpp
-    src/scene.cpp
-    src/scene_file.cpp
-    src/gltf_loader.cpp
-    src/gltf_animation.cpp
-    src/texture_loader.cpp
-    src/shader_catalog.cpp
-    src/camera.cpp
-    src/picking.cpp
-    src/renderer.cpp
-    src/app.cpp)
+# Same warnings everywhere this project compiles its own code.
+function(vsd_warnings target)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4)
+    else()
+        # Vulkan structs are brace-initialised with just sType; the rest is zeroed.
+        target_compile_options(${target} PRIVATE
+            -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+    endif()
+endfunction()
 
-add_dependencies(vulkan_shadow_demo shaders)
+# --------------------------------------------------------------------- library
+# Everything that turns a SceneData into pixels: device, swapchain, scene
+# building, glTF and in-code meshes, the renderer. No window system and no UI -
+# the caller supplies the surface (Device's SurfaceFactory) and may draw over
+# the result (Renderer::setOverlay).
+add_library(vsd_render STATIC
+    src/vsd/device.cpp
+    src/vsd/swapchain.cpp
+    src/vsd/scene.cpp
+    src/vsd/scene_file.cpp
+    src/vsd/gltf_loader.cpp
+    src/vsd/gltf_animation.cpp
+    src/vsd/texture_loader.cpp
+    src/vsd/model_builder.cpp
+    src/vsd/shader_catalog.cpp
+    src/vsd/camera.cpp
+    src/vsd/picking.cpp
+    src/vsd/properties.cpp
+    src/vsd/renderer.cpp)
+add_library(vsd::render ALIAS vsd_render)
+add_dependencies(vsd_render vsd_shaders)
 
-target_link_libraries(vulkan_shadow_demo
-    PRIVATE Vulkan::Vulkan glfw glm::glm nlohmann_json::nlohmann_json imgui cgltf
-            stb_image)
-
-target_compile_definitions(vulkan_shadow_demo PRIVATE
+# Headers are included as <vsd/renderer.hpp> and friends.
+target_include_directories(vsd_render PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+# The headers need C++20; the library itself is built as C++23.
+target_compile_features(vsd_render PUBLIC cxx_std_20)
+set_target_properties(vsd_render PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
+target_link_libraries(vsd_render
+    PUBLIC  Vulkan::Vulkan glm::glm props::props
+    PRIVATE nlohmann_json::nlohmann_json cgltf stb_image)
+# The build-tree shader directory is the fallback when Config::shaderDir and
+# $VSD_SHADER_DIR are both empty, which is what makes a plain add_subdirectory
+# work with no setup.
+target_compile_definitions(vsd_render PRIVATE
     SHADER_BUILD_DIR="${SHADER_OUT_DIR}"
     ASSET_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
+vsd_warnings(vsd_render)
 
-if(MSVC)
-    target_compile_options(vulkan_shadow_demo PRIVATE /W4)
-else()
-    # Vulkan structs are brace-initialised with just sType; the rest is zeroed.
-    target_compile_options(vulkan_shadow_demo PRIVATE
-        -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
-endif()
+# Where the compiled shaders land, for a parent project that ships them.
+set(VSD_SHADER_DIR "${SHADER_OUT_DIR}" CACHE INTERNAL "vsd::render's compiled shaders")
+
+# Copies the compiled shaders into a `shaders` directory next to `target`'s
+# binary after every build, for a program that has to run away from this build
+# tree. Point Config::shaderDir at it (or rely on the ./shaders fallback when
+# the program runs from its own directory).
+function(vsd_copy_shaders target)
+    add_dependencies(${target} vsd_shaders)
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${VSD_SHADER_DIR}"
+                "$<TARGET_FILE_DIR:${target}>/shaders"
+        COMMENT "Copying vsd::render shaders next to ${target}"
+        VERBATIM)
+endfunction()
+
+# --------------------------------------------------------------------- program
+if(VSD_BUILD_DEMO)
+add_executable(vulkan_shadow_demo
+    src/main.cpp
+    src/app.cpp)
+
+target_link_libraries(vulkan_shadow_demo
+    PRIVATE vsd::render glfw imgui nlohmann_json::nlohmann_json)
+vsd_warnings(vulkan_shadow_demo)
 
 # Validation layers default on for Debug builds only.
 target_compile_definitions(vulkan_shadow_demo PRIVATE
     $<$<CONFIG:Debug>:DEMO_DEBUG=1>)
+endif()
+
+# -------------------------------------------------------------------- examples
+if(VSD_BUILD_EXAMPLES)
+    add_subdirectory(examples/mesh_viewer)
+endif()
 
 # ----------------------------------------------------------------------- tests
-# CPU checks of the depth-of-field lens model against the real camera. Needs
-# the Vulkan headers only, for vk_common.hpp.
+if(VSD_BUILD_TESTS)
+# CPU checks of the depth-of-field lens model against the real camera.
 enable_testing()
-add_executable(dof_lens_check tests/dof_lens_check.cpp src/camera.cpp)
-target_include_directories(dof_lens_check PRIVATE src)
-target_link_libraries(dof_lens_check PRIVATE Vulkan::Vulkan glm::glm)
-if(NOT MSVC)
-    target_compile_options(dof_lens_check PRIVATE
-        -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
-endif()
+add_executable(dof_lens_check tests/dof_lens_check.cpp)
+target_link_libraries(dof_lens_check PRIVATE vsd::render)
+vsd_warnings(dof_lens_check)
 add_test(NAME dof_lens COMMAND dof_lens_check)
 
 # CPU checks of the --camera / --look-at start views: a fixed start stays put
 # under a --frames run's empty input, faces its target, and is where R returns.
-add_executable(camera_check tests/camera_check.cpp src/camera.cpp)
-target_include_directories(camera_check PRIVATE src)
-target_link_libraries(camera_check PRIVATE Vulkan::Vulkan glm::glm)
-if(NOT MSVC)
-    target_compile_options(camera_check PRIVATE
-        -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
-endif()
+add_executable(camera_check tests/camera_check.cpp)
+target_link_libraries(camera_check PRIVATE vsd::render)
+vsd_warnings(camera_check)
 add_test(NAME camera COMMAND camera_check)
 
 # CPU checks of animation sampling on keyframes a file controls: the loader
 # refusing times the evaluator's binary search cannot survive, and the evaluator
 # staying inside its arrays whatever it is handed. Writes its own glTF files, so
 # unlike the two below it needs no download and always runs.
-add_executable(animation_check tests/animation_check.cpp src/gltf_loader.cpp
-               src/gltf_animation.cpp src/texture_loader.cpp)
-target_include_directories(animation_check PRIVATE src)
-target_link_libraries(animation_check PRIVATE Vulkan::Vulkan glm::glm cgltf stb_image)
-if(NOT MSVC)
-    target_compile_options(animation_check PRIVATE
-        -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
-endif()
+add_executable(animation_check tests/animation_check.cpp)
+target_link_libraries(animation_check PRIVATE vsd::render)
+vsd_warnings(animation_check)
 add_test(NAME animation COMMAND animation_check)
 
-# CPU checks of the material-variant switch. Needs the scene and loader layers,
-# which between them want cgltf and stb_image, but no device: buildScene() and
+# CPU checks of meshes built in code: ModelBuilder's validation, sharing one
+# upload between placements, and setObjectTransform reaching every copy of an
+# instance - the shadow-pass twin of a transparent part included.
+add_executable(model_builder_check tests/model_builder_check.cpp)
+target_link_libraries(model_builder_check PRIVATE vsd::render)
+vsd_warnings(model_builder_check)
+add_test(NAME model_builder COMMAND model_builder_check)
+
+# CPU checks of the property descriptions: lookup by class and field name,
+# writes from text and in the field's own type, and the attribute strings a UI
+# is built from.
+add_executable(properties_check tests/properties_check.cpp)
+target_link_libraries(properties_check PRIVATE vsd::render)
+vsd_warnings(properties_check)
+add_test(NAME properties COMMAND properties_check)
+
+# CPU checks of the material-variant switch. buildScene() and
 # applySceneVariant() are pure CPU, which is what makes them testable at all.
-add_executable(variant_check tests/variant_check.cpp src/scene.cpp src/gltf_loader.cpp
-               src/gltf_animation.cpp src/texture_loader.cpp)
-target_include_directories(variant_check PRIVATE src)
-target_link_libraries(variant_check PRIVATE Vulkan::Vulkan glm::glm cgltf stb_image)
-if(NOT MSVC)
-    target_compile_options(variant_check PRIVATE
-        -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
-endif()
+add_executable(variant_check tests/variant_check.cpp)
+target_link_libraries(variant_check PRIVATE vsd::render)
+vsd_warnings(variant_check)
 # The model half of the test needs the optional sample download. Without it the
 # binary exits 77 and ctest reports the test SKIPPED rather than Passed - which
 # matters more than it looks: buildScene() is reached only through that half, so
@@ -235,19 +295,14 @@ set_tests_properties(variants PROPERTIES SKIP_RETURN_CODE 77)
 # what can still skew them is the order one frame reads the two arrays back in,
 # and publishFrameInstances() is that order with no device attached - it takes
 # raw InstanceData* destinations, which are the renderer's mapped buffers in the
-# demo and plain vectors here. Same sources as variant_check, same optional
-# model half.
-add_executable(shadow_twin_check tests/shadow_twin_check.cpp src/scene.cpp
-               src/gltf_loader.cpp src/gltf_animation.cpp src/texture_loader.cpp)
-target_include_directories(shadow_twin_check PRIVATE src)
-target_link_libraries(shadow_twin_check PRIVATE Vulkan::Vulkan glm::glm cgltf stb_image)
-if(NOT MSVC)
-    target_compile_options(shadow_twin_check PRIVATE
-        -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
-endif()
+# demo and plain vectors here.
+add_executable(shadow_twin_check tests/shadow_twin_check.cpp)
+target_link_libraries(shadow_twin_check PRIVATE vsd::render)
+vsd_warnings(shadow_twin_check)
 # Same optional half, same 77. The hand-built vehicle carries the invariant on
 # every machine, so this one still checks something real without the download -
 # but it never reaches buildScene either, so the run is reported as skipped.
 add_test(NAME shadow_twins COMMAND shadow_twin_check
          "${CMAKE_CURRENT_SOURCE_DIR}/assets/models/gltf/ChronographWatch.glb")
 set_tests_properties(shadow_twins PROPERTIES SKIP_RETURN_CODE 77)
+endif()

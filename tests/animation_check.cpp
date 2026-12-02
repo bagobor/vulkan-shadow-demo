@@ -4,8 +4,8 @@
 // a FAIL line for each one that fails, and returns non-zero if any did; run
 // through ctest or directly. Needs no download - the files it loads are written
 // here, with the buffer inline as a data URI.
-#include "gltf_animation.hpp"
-#include "gltf_loader.hpp"
+#include "vsd/gltf_animation.hpp"
+#include "vsd/gltf_loader.hpp"
 
 #include <cmath>
 #include <cstdint>

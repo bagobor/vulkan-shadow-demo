@@ -1,6 +1,6 @@
 #include "app.hpp"
-#include "camera.hpp"
-#include "config.hpp"
+#include "vsd/camera.hpp"
+#include "vsd/config.hpp"
 
 #include <algorithm>
 #include <cmath>

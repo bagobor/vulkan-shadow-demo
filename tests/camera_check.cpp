@@ -2,7 +2,7 @@
 // fixed start sits where it was put, faces its target and holds still with no
 // input, and reset() returns to it. Prints a FAIL line per failed check and
 // returns non-zero if any did; run through ctest or directly.
-#include "camera.hpp"
+#include "vsd/camera.hpp"
 
 #include <cmath>
 #include <cstdio>

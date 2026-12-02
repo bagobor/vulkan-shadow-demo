@@ -1,8 +1,5 @@
 #include "renderer.hpp"
 
-#include <imgui.h>
-#include <backends/imgui_impl_vulkan.h>
-
 #include <algorithm>
 #include <cmath>
 #include <array>
@@ -81,8 +78,17 @@ bool fileExists(const std::string& path) {
 
 // Shaders are compiled into the build tree; the baked-in path is the normal
 // case, the others make a copied-around binary still work.
-std::string shaderDirectory() {
+std::string shaderDirectory(const std::string& configured) {
     std::vector<std::string> candidates;
+    // An explicit Config::shaderDir is the only candidate when given: a program
+    // that ships its own copy of the shaders wants that copy or an error, not a
+    // silent fall back to whatever build tree happens to be on disk.
+    if (!configured.empty()) {
+        if (fileExists(configured + "/demo.spv")) return configured;
+        throw std::runtime_error("Config::shaderDir \"" + configured +
+                                 "\" holds no demo.spv; copy the .spv files from the "
+                                 "build tree's shaders/ directory there");
+    }
     if (const char* fromEnv = std::getenv("VSD_SHADER_DIR")) candidates.emplace_back(fromEnv);
 #ifdef SHADER_BUILD_DIR
     candidates.emplace_back(SHADER_BUILD_DIR);
@@ -236,7 +242,7 @@ Renderer::Renderer(const Device& device, Swapchain& swapchain, const Config& con
     const bool viewsFitMultiview =
         shadowViewCount_ <= std::min(kMaxMultiviewViews, device_.maxMultiviewViewCount());
     shaders_ = std::make_unique<ShaderCatalog>(
-        device_, shaderDirectory() + (deviceHasMultiview ? "/demo.spv" : "/demo_single.spv"));
+        device_, shaderDirectory(config_.shaderDir) + (deviceHasMultiview ? "/demo.spv" : "/demo_single.spv"));
 
     // Stage-aware: a module missing the multiview vertex entry point still
     // registers the technique name through the shared fragment stage.
@@ -260,16 +266,11 @@ Renderer::Renderer(const Device& device, Swapchain& swapchain, const Config& con
     createSceneBuffers();
     createFrameResources();
     createSwapchainDependents();
-    initUiBackend();
 }
 
 Renderer::~Renderer() {
     device_.waitIdle();
     VkDevice dev = device_.handle();
-
-    // Before anything it drew with goes away - and before the ImGui context
-    // itself, which App owns and outlives this.
-    if (uiBackendReady_) ImGui_ImplVulkan_Shutdown();
 
     destroySwapchainDependents();
 
@@ -2088,7 +2089,18 @@ uint32_t Renderer::triangleCount() const {
     return total + scene_.triangleCountFor(meshIdFor(Primitive::Box));  // light marker
 }
 
+void Renderer::requireLiveInstances(const char* call) const {
+    if (!(scene_.hasAnimation() || config_.ui || config_.dynamicObjects)) {
+        // Without a per-frame copy the instances live in one device-local
+        // upload that a frame in flight may still be reading, and a change
+        // would never reach the GPU.
+        throw std::logic_error(std::string("Renderer::") + call +
+                               " needs Config::dynamicObjects = true");
+    }
+}
+
 void Renderer::editMaterial(uint32_t materialIndex, const Material& value) {
+    requireLiveInstances("editMaterial");
     if (materialIndex >= scene_.materials.size()) return;
     SceneMaterial& entry = scene_.materials[materialIndex];
 
@@ -2119,7 +2131,14 @@ void Renderer::editMaterial(uint32_t materialIndex, const Material& value) {
 }
 
 void Renderer::selectVariant(uint32_t variantSet, uint32_t variant) {
+    requireLiveInstances("selectVariant");
     if (!applySceneVariant(scene_, variantSet, variant)) return;
+    markInstancesDirty();
+}
+
+void Renderer::setObjectTransform(uint32_t object, const glm::mat4& model) {
+    requireLiveInstances("setObjectTransform");
+    if (!vsd::setObjectTransform(scene_, object, model)) return;
     markInstancesDirty();
 }
 
@@ -2215,7 +2234,7 @@ void Renderer::createFrameResources() {
         // for the same reason animation does. A screenshot or --stats run has
         // config_.ui forced false before the Renderer exists, so it keeps the
         // single device-local upload and stays reproducible.
-        if (scene_.hasAnimation() || config_.ui) {
+        if (scene_.hasAnimation() || config_.ui || config_.dynamicObjects) {
             const VkMemoryPropertyFlags hostVisible =
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
             if (!scene_.opaqueInstances.empty()) {
@@ -3160,35 +3179,6 @@ void Renderer::recordScenePass(VkCommandBuffer cmd, FrameResources& frame, uint3
     vkCmdEndRenderPass(cmd);
 }
 
-void Renderer::initUiBackend() {
-    if (!config_.ui) return;
-
-    ImGui_ImplVulkan_InitInfo info{};
-    info.ApiVersion     = VK_API_VERSION_1_1;
-    info.Instance       = device_.instance();
-    info.PhysicalDevice = device_.physicalDevice();
-    info.Device         = device_.handle();
-    info.QueueFamily    = device_.graphicsFamily();
-    info.Queue          = device_.graphicsQueue();
-    // Let the backend own a pool sized for its own textures rather than
-    // widening this renderer's, whose sizes are reflected from the shader.
-    info.DescriptorPoolSize = 8;
-    info.MinImageCount      = swapchain_.imageCount();
-    info.ImageCount         = swapchain_.imageCount();
-    // The UI is drawn in the tonemap pass, which is single-sampled: the scene's
-    // MSAA has already been resolved by the time this runs.
-    info.PipelineInfoMain.RenderPass  = tonemapRenderPass_;
-    info.PipelineInfoMain.Subpass     = 0;
-    info.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
-    info.CheckVkResultFn = [](VkResult result) { VK_CHECK(result); };
-
-    uiBackendReady_ = ImGui_ImplVulkan_Init(&info);
-    if (!uiBackendReady_) {
-        std::cerr << "note: Dear ImGui's Vulkan backend failed to start, "
-                     "continuing without the panel\n";
-    }
-}
-
 void Renderer::recordTonemap(VkCommandBuffer cmd, FrameResources& frame,
                              uint32_t imageIndex, VkPipeline pipeline) {
     const VkExtent2D extent = swapchain_.extent();
@@ -3213,12 +3203,9 @@ void Renderer::recordTonemap(VkCommandBuffer cmd, FrameResources& frame,
     vkCmdBindVertexBuffers(cmd, 0, 1, vertexBuffers, offsets);
     vkCmdDraw(cmd, 3, 1, scene_.fullscreenFirstVertex, 0);
 
-    // The panel goes on last, over the tonemapped image rather than through it.
-    if (uiBackendReady_) {
-        if (ImDrawData* drawData = ImGui::GetDrawData()) {
-            ImGui_ImplVulkan_RenderDrawData(drawData, cmd);
-        }
-    }
+    // The overlay goes on last, over the tonemapped image rather than through
+    // it - which is where the demo's ImGui panel is drawn.
+    if (overlay_) overlay_(cmd);
 
     vkCmdEndRenderPass(cmd);
 }

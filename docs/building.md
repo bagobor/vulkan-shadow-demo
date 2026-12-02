@@ -10,7 +10,9 @@
   feature (for the shadow cube array) and `independentBlend` (for the frosted
   scatter channel); it degrades gracefully without the latter.
 - `slangc`, the Slang compiler
-- GLFW 3.3+, GLM, nlohmann/json, cgltf (glTF 2.0), and Dear ImGui (fetched; it
+- GLFW 3.3+, GLM, nlohmann/json, cgltf (glTF 2.0),
+  [cpp-props-nonintrusive](https://github.com/bagobor/cpp-props-nonintrusive)
+  (fetched), and Dear ImGui (fetched; it
   ships no build system, so its sources and the GLFW/Vulkan backends are
   compiled here)
 

@@ -44,8 +44,15 @@ public:
     bool usesShadowSoftening() const { return useScatter_; }
     // True when frosted transparent objects blur the view through them.
     bool usesRefraction() const { return useRefraction_; }
-    // True when the ImGui panel will be drawn over the tonemapped image.
-    bool usesUi() const { return uiBackendReady_; }
+    // Records extra draws into the final pass, over the tonemapped image and
+    // before present: a UI, debug text, anything single-sampled. The demo hangs
+    // its ImGui panel here. Pipelines it binds must be built against
+    // overlayRenderPass(), subpass 0, VK_SAMPLE_COUNT_1_BIT.
+    using OverlayRecorder = std::function<void(VkCommandBuffer)>;
+    void setOverlay(OverlayRecorder overlay) { overlay_ = std::move(overlay); }
+    // Fixed for the renderer's lifetime: swapchain recreation keeps the format,
+    // so the pass (and any overlay pipeline compiled for it) stays valid.
+    VkRenderPass overlayRenderPass() const { return tonemapRenderPass_; }
     // True when depth of field was built, so FrameContext::dof takes effect.
     // It is decided once, at construction: a run that did not ask for it (a
     // screenshot without --dof) or a device that cannot do it builds nothing,
@@ -84,14 +91,25 @@ public:
     // what guarantees a transparent surface's shadow-pass copy is rewritten in
     // the same breath as its scene-pass copy, which is the whole reason glass
     // does not shadow itself. Transparency is ignored - it decided the layout.
+    // Needs per-frame instance buffers, like setObjectTransform, and throws
+    // std::logic_error without them.
     void editMaterial(uint32_t materialIndex, const Material& value);
 
     // Puts one KHR_materials_variants set on one of its variants. Reaches the
     // same instance bytes editMaterial does, and additionally re-points the
     // descriptor set its opaque batches bind - a variant swaps maps, not just
     // values. Nothing is rebuilt: the batches are walked at record time every
-    // frame, so the next frame draws the new materials.
+    // frame, so the next frame draws the new materials. Throws
+    // std::logic_error without per-frame instance buffers.
     void selectVariant(uint32_t variantSet, uint32_t variant);
+
+    // Moves one placed object - every instance it contributed, the shadow
+    // pass's copies of its transparent parts, and the base an animated part's
+    // node motion is applied on. `object` indexes SceneData::objects, which is
+    // the order the SceneObjects were handed to buildScene(). Needs
+    // Config::dynamicObjects (or a scene the renderer already double-buffers),
+    // and throws std::logic_error without it.
+    void setObjectTransform(uint32_t object, const glm::mat4& model);
 
     // Marks the two otherwise-static instance buffers for re-upload on every
     // frame in flight. A flag per frame rather than a countdown: drawFrame()
@@ -99,6 +117,9 @@ public:
     // without advancing currentFrame_, so a counter can be spent twice on one
     // frame index and silently drop an edit made while the window is resized.
     void markInstancesDirty();
+    // Throws std::logic_error naming `call` when instances have no per-frame
+    // copies (no animation, no UI, Config::dynamicObjects off).
+    void requireLiveInstances(const char* call) const;
     // Seconds of glTF animation in this scene; 0 when nothing is animated.
     float animationDuration() const { return scene_.animationDuration; }
     // Every object plus the light marker.
@@ -287,10 +308,6 @@ private:
                           VkFramebuffer framebuffer, VkExtent2D extent, VkPipeline pipeline);
     // The five half-resolution passes, between the scene and the tonemap.
     void recordDof(VkCommandBuffer cmd, FrameResources& frame);
-    // Dear ImGui's Vulkan backend. It draws into the tonemap pass, after the
-    // curve, so the UI is not itself tonemapped - and it lives and dies with the
-    // renderer, because that is what owns the render pass it is compiled for.
-    void initUiBackend();
     void recordScreenshotCopy(VkCommandBuffer cmd, uint32_t imageIndex);
     void writeScreenshotFile();
 
@@ -422,7 +439,7 @@ private:
     VkPipeline       dofGatherPipeline_    = VK_NULL_HANDLE;
     VkPipeline       dofFillPipeline_      = VK_NULL_HANDLE;
     VkPipeline       tonemapDofPipeline_   = VK_NULL_HANDLE;
-    bool             uiBackendReady_       = false;
+    OverlayRecorder  overlay_;
     VkPipeline       shadowTransmittancePipeline_ = VK_NULL_HANDLE;
     VkPipeline       shadowPipeline_       = VK_NULL_HANDLE;
 

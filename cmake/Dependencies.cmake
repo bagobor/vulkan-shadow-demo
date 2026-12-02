@@ -45,8 +45,10 @@ FetchContent_MakeAvailable(cgltf_header)
 set(CGLTF_INCLUDE_DIR "${CMAKE_BINARY_DIR}/_deps/cgltf-include")
 file(MAKE_DIRECTORY "${CGLTF_INCLUDE_DIR}")
 file(COPY "${cgltf_header_SOURCE_DIR}/cgltf.h" DESTINATION "${CGLTF_INCLUDE_DIR}")
+if(NOT TARGET cgltf)
 add_library(cgltf INTERFACE)
 target_include_directories(cgltf INTERFACE "${CGLTF_INCLUDE_DIR}")
+endif()
 
 # stb_image decodes the PNG and JPEG a glTF file points at. Pinned to a commit
 # rather than a tag because stb publishes no release tarballs; v2.30 is the
@@ -60,14 +62,29 @@ FetchContent_MakeAvailable(stb_image_header)
 set(STB_INCLUDE_DIR "${CMAKE_BINARY_DIR}/_deps/stb-include")
 file(MAKE_DIRECTORY "${STB_INCLUDE_DIR}")
 file(COPY "${stb_image_header_SOURCE_DIR}/stb_image.h" DESTINATION "${STB_INCLUDE_DIR}")
+if(NOT TARGET stb_image)
 add_library(stb_image INTERFACE)
 target_include_directories(stb_image INTERFACE "${STB_INCLUDE_DIR}")
+endif()
+
+# cpp-props-nonintrusive describes the library's types - names, ranges, help
+# text - so a UI, a console or a settings file can list and edit them without
+# code per type (src/vsd/properties.hpp). One header, C++17.
+if(NOT TARGET props::props)
+FetchContent_Declare(props
+    GIT_REPOSITORY https://github.com/bagobor/cpp-props-nonintrusive.git
+    GIT_TAG e36e7338137486b97c3477485be4bc2e7aa8c396)
+FetchContent_MakeAvailable(props)
+endif()
 
 # Dear ImGui, for the in-window controls. It ships no build system of its own,
 # so each build compiles the sources and the backends it needs itself.
+# Only the demo's panel uses it. Callers that need it leave VSD_FETCH_IMGUI
+# unset (the web build) or set it on.
+if(NOT DEFINED VSD_FETCH_IMGUI OR VSD_FETCH_IMGUI)
 FetchContent_Declare(imgui
     GIT_REPOSITORY https://github.com/ocornut/imgui.git
     GIT_TAG v1.92.9
     GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(imgui)
-
+endif()

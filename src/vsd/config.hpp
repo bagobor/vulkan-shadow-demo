@@ -115,6 +115,16 @@ struct Config {
     bool     vsync       = true;
     bool     validation  = false;  // -DDEMO_DEBUG flips the default in main()
 
+    // Library use. Where the compiled shaders (demo.spv, demo_single.spv and
+    // their .techniques manifests) live; empty searches $VSD_SHADER_DIR, then
+    // the build tree they were compiled into, then ./shaders.
+    std::string shaderDir;
+    // Keep a per-frame copy of every instance buffer so objects can be moved
+    // with Renderer::setObjectTransform. Off keeps a still scene in one
+    // device-local upload; the demo's panel and animated scenes turn the same
+    // copies on for their own reasons.
+    bool        dynamicObjects = false;
+
     // Headless-ish smoke testing
     int         frameLimit = 0;    // 0 = run until the window closes
     std::string screenshotPath;    // writes a .bmp of the final frame

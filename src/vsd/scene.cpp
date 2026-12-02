@@ -4,12 +4,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <iostream>
 #include <iterator>
 #include <map>
 #include <numeric>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -440,11 +442,21 @@ SceneData buildScene(std::string name, const std::vector<SceneObject>& objects) 
         }
     }
 
-    auto modelFor = [&](const std::string& path) -> const LoadedModel& {
+    // `inMemory` is a mesh built in code; `path` is then only its cache key.
+    // Copied rather than consumed, because the caller keeps its model and may
+    // build another scene from it.
+    auto modelFor = [&](const std::string& path,
+                        const GltfModel* inMemory = nullptr) -> const LoadedModel& {
         auto found = models.find(path);
         if (found != models.end()) return found->second;
 
-        GltfModel   loadedModel = loadGltfFile(path, texturedModels.count(path) != 0);
+        GltfModel   loadedModel = inMemory ? *inMemory
+                                           : loadGltfFile(path, texturedModels.count(path) != 0);
+        if (loadedModel.textureSets.empty() || loadedModel.samplers.empty()) {
+            throw std::runtime_error("scene: model \"" + path +
+                                     "\" lacks the default texture set and sampler at "
+                                     "index 0 (vsd::ModelBuilder adds both)");
+        }
         LoadedModel loaded;
 
         // A model's images, samplers and texture sets are indexed within the
@@ -659,8 +671,8 @@ SceneData buildScene(std::string name, const std::vector<SceneObject>& objects) 
         const auto      objectIndex = static_cast<uint32_t>(scene.objects.size());
         SceneObjectInfo info;
 
-        if (object.modelPath.empty()) {
-            info.name = primitiveName(object.primitive);
+        if (object.modelPath.empty() && !object.mesh) {
+            info.name = object.name.empty() ? primitiveName(object.primitive) : object.name;
             const uint32_t material =
                 addMaterial(object.materialName.empty() ? "material" : object.materialName, 0,
                             object.material, object.material.isTransparent());
@@ -673,8 +685,17 @@ SceneData buildScene(std::string name, const std::vector<SceneObject>& objects) 
         // One instance per part the model resolved to. They share a transform,
         // so the model still behaves as a single placed object - an animated
         // part just gets its node's motion on top of that shared placement.
-        const LoadedModel& loaded = modelFor(object.modelPath);
-        info.name                 = modelStem(object.modelPath);
+        std::string meshKey;
+        if (object.mesh) {
+            // Never a real path: a NUL cannot appear in one.
+            meshKey = std::string("\0mesh:", 6) +
+                      std::to_string(reinterpret_cast<std::uintptr_t>(object.mesh.get()));
+        }
+        const LoadedModel& loaded = object.mesh ? modelFor(meshKey, object.mesh.get())
+                                                : modelFor(object.modelPath);
+        info.name = !object.name.empty() ? object.name
+                    : object.mesh        ? std::string("mesh")
+                                         : modelStem(object.modelPath);
 
         // A material written in the scene file replaces the model's for every
         // part - which has to include its maps, or a file asking for plain red
@@ -898,8 +919,49 @@ SceneData buildScene(std::string name, const std::vector<SceneObject>& objects) 
         }
         scene.pickables.push_back(entry.pickable);
     }
+    scene.transparentShadowIndexOf = std::move(shadowIndexOf);
 
     return scene;
+}
+
+bool setObjectTransform(SceneData& scene, uint32_t object, const glm::mat4& model) {
+    if (object >= scene.objects.size()) return false;
+
+    for (const PickableInstance& pickable : scene.pickables) {
+        if (pickable.object != object) continue;
+        if (pickable.opaqueIndex >= 0) {
+            scene.opaqueInstances[static_cast<size_t>(pickable.opaqueIndex)].model = model;
+        }
+        if (pickable.transparentIndex >= 0) {
+            const auto index = static_cast<size_t>(pickable.transparentIndex);
+            TransparentInstance& instance = scene.transparentInstances[index];
+            instance.data.model = model;
+            instance.center     = glm::vec3(model[3]);
+            // The twin gets identical bytes; see publishFrameInstances.
+            if (index < scene.transparentShadowIndexOf.size() &&
+                scene.transparentShadowIndexOf[index] >= 0) {
+                scene.transparentShadowInstances[
+                    static_cast<size_t>(scene.transparentShadowIndexOf[index])].model = model;
+            }
+        }
+    }
+
+    // A part on an animated node: the next applySceneAnimation() composes its
+    // node motion on top of the new placement and overwrites the matrices
+    // written above with the right ones.
+    for (AnimatedInstance& animated : scene.animatedInstances) {
+        const int32_t index = animated.opaqueIndex >= 0 ? animated.opaqueIndex
+                                                        : animated.transparentIndex;
+        for (const PickableInstance& pickable : scene.pickables) {
+            if (pickable.object != object) continue;
+            if ((animated.opaqueIndex >= 0 && pickable.opaqueIndex == index) ||
+                (animated.opaqueIndex < 0 && pickable.transparentIndex == index)) {
+                animated.objectTransform = model;
+                break;
+            }
+        }
+    }
+    return true;
 }
 
 

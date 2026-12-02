@@ -17,10 +17,10 @@
 // load (see web_renderer.cpp), and the bind groups are then built by resource
 // name from what each pipeline's shaders actually declare.
 
-#include "camera.hpp"
-#include "config.hpp"
-#include "frame_types.hpp"
-#include "scene.hpp"
+#include "vsd/camera.hpp"
+#include "vsd/config.hpp"
+#include "vsd/frame_types.hpp"
+#include "vsd/scene.hpp"
 #include "web/web_gpu.hpp"
 
 #include <array>

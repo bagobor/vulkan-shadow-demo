@@ -1,13 +1,13 @@
 #pragma once
 
-#include "camera.hpp"
-#include "config.hpp"
+#include "vsd/camera.hpp"
+#include "vsd/config.hpp"
 #ifdef __EMSCRIPTEN__
 #include "web/web_renderer.hpp"
 #else
-#include "device.hpp"
-#include "renderer.hpp"
-#include "swapchain.hpp"
+#include "vsd/device.hpp"
+#include "vsd/renderer.hpp"
+#include "vsd/swapchain.hpp"
 #endif
 
 #include <chrono>
@@ -41,6 +41,12 @@ private:
     void        reportStats();
     void        initWindow();
     void        initUi();
+    // Dear ImGui's renderer backend, drawn through the renderer's overlay
+    // hook. Natively it is compiled for the renderer's final render pass, so
+    // it starts after every new renderer and stops before that renderer goes.
+    void        startUiBackend();
+    void        stopUiBackend();
+    bool        uiActive() const;
     void        drawUi();
     // One line for the startup banner: what depth of field will do, or why not.
     std::string dofBanner() const;
@@ -109,6 +115,11 @@ private:
     // of an ImGui frame the backend is already recording into.
     std::string              pendingScene_;
     bool                     uiVisible_ = true;
+#ifndef __EMSCRIPTEN__
+    // Whether ImGui's Vulkan backend is initialised and drawing as the
+    // renderer's overlay. The web build draws its panel another way.
+    bool                     uiBackendReady_ = false;
+#endif
 
     // Indices into the live SceneData, so loadScene() clears both before it
     // retires the scene that gave them meaning. `selectedMaterial_` is not part

@@ -89,19 +89,20 @@ add_custom_target(wgsl DEPENDS ${VSD_WGSL_FILES})
 add_executable(demo
     "${VSD_ROOT}/src/main.cpp"
     "${VSD_ROOT}/src/app.cpp"
-    "${VSD_ROOT}/src/camera.cpp"
-    "${VSD_ROOT}/src/picking.cpp"
-    "${VSD_ROOT}/src/scene.cpp"
-    "${VSD_ROOT}/src/scene_file.cpp"
-    "${VSD_ROOT}/src/gltf_loader.cpp"
-    "${VSD_ROOT}/src/gltf_animation.cpp"
-    "${VSD_ROOT}/src/texture_loader.cpp"
+    "${VSD_ROOT}/src/vsd/camera.cpp"
+    "${VSD_ROOT}/src/vsd/picking.cpp"
+    "${VSD_ROOT}/src/vsd/scene.cpp"
+    "${VSD_ROOT}/src/vsd/scene_file.cpp"
+    "${VSD_ROOT}/src/vsd/gltf_loader.cpp"
+    "${VSD_ROOT}/src/vsd/gltf_animation.cpp"
+    "${VSD_ROOT}/src/vsd/texture_loader.cpp"
+    "${VSD_ROOT}/src/vsd/properties.cpp"
     "${VSD_ROOT}/src/web/web_gpu.cpp"
     "${VSD_ROOT}/src/web/web_renderer.cpp")
 add_dependencies(demo wgsl)
 target_include_directories(demo PRIVATE "${VSD_ROOT}/src")
 target_link_libraries(demo PRIVATE
-    imgui_web Vulkan::Headers glm::glm nlohmann_json::nlohmann_json cgltf stb_image)
+    imgui_web Vulkan::Headers glm::glm props::props nlohmann_json::nlohmann_json cgltf stb_image)
 # The page mounts the assets at /assets (see the --preload-file lines below).
 target_compile_definitions(demo PRIVATE ASSET_SOURCE_DIR="/assets")
 target_compile_options(demo PRIVATE ${VSD_PORTS} -fwasm-exceptions

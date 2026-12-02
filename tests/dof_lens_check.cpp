@@ -2,8 +2,8 @@
 // renderer actually uses, and the tap tables' normalisation. Runs every check,
 // prints a FAIL line for each one that fails, and returns non-zero if any did;
 // run through ctest or directly.
-#include "camera.hpp"
-#include "dof_lens.hpp"
+#include "vsd/camera.hpp"
+#include "vsd/dof_lens.hpp"
 
 #include <cmath>
 #include <cstdio>

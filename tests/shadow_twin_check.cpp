@@ -52,8 +52,8 @@
 //
 // Runs every check, prints a FAIL line for each one that fails, and returns
 // non-zero if any did.
-#include "gltf_loader.hpp"
-#include "scene.hpp"
+#include "vsd/gltf_loader.hpp"
+#include "vsd/scene.hpp"
 
 #include <cstdio>
 #include <cstring>

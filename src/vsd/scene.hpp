@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -127,11 +128,18 @@ struct MaterialTextures {
 
 // --------------------------------------------------------------------- objects
 
+struct GltfModel;
+
 struct SceneObject {
     // One of the built-in primitives, unless modelPath names a glTF 2.0 file -
-    // in which case that file's geometry is used instead.
+    // in which case that file's geometry is used instead - or `mesh` holds
+    // geometry built in code (see vsd/model_builder.hpp), which wins over both.
     Primitive   primitive = Primitive::Box;
     std::string modelPath;
+    // Shared, so a hundred placements of one mesh upload it once: objects
+    // holding the same pointer share their geometry and texture sets exactly
+    // as objects naming the same file do.
+    std::shared_ptr<const GltfModel> mesh;
     glm::mat4   model{1.0f};
     Material    material;
     // True when the scene file gave a material explicitly. A model without one
@@ -147,6 +155,9 @@ struct SceneObject {
     // leaves it on the file's own assignment. Two placements of one model can
     // name different variants.
     std::string variant;
+    // What the picker calls the object. Empty falls back to the primitive's
+    // name, the model file's stem, or "mesh".
+    std::string name;
     // Draws a faint reference grid on upward-facing surfaces; a presentation
     // detail of the ground plane rather than a material property.
     bool grid = false;
@@ -384,6 +395,9 @@ struct SceneData {
     // scene pass the shadow pass needs no camera ordering and can batch.
     std::vector<InstanceData> transparentShadowInstances;
     std::vector<DrawBatch>    transparentShadowBatches;
+    // Parallel to transparentInstances: where each one's shadow-pass twin sits
+    // in transparentShadowInstances, so moving an object can move both.
+    std::vector<int32_t>      transparentShadowIndexOf;
 
     // Three vertices at the end of the shared vertex buffer forming a triangle
     // that covers clip space. The tonemap pass draws them instead of deriving
@@ -500,6 +514,13 @@ struct FrameInstanceTargets {
 bool publishFrameInstances(SceneData& scene, float time, const glm::vec3& cameraPos,
                            std::vector<uint32_t>& order,
                            const FrameInstanceTargets& targets, bool uploadStatic);
+
+// Moves every instance placed object `object` contributed to `model`: the
+// opaque and transparent copies, the shadow pass's twin of each transparent
+// one, its sort centre, and - for parts on animated glTF nodes - the placement
+// the node motion is applied on top of. Returns false for an index out of range.
+// The caller re-uploads; see Renderer::setObjectTransform.
+bool setObjectTransform(SceneData& scene, uint32_t object, const glm::mat4& model);
 
 // Puts variant set `set` on its option `variant` - 0 for the file's own
 // assignment, 1 + v for the file's variant v - and returns true when that
