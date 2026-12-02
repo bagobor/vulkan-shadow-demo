@@ -99,7 +99,7 @@ std::map<std::string, std::vector<std::string>> readManifest(const std::string& 
         throw std::runtime_error(
             "failed to open " + path +
             " - it is generated from the shader's [[technique(...)]] annotations; "
-            "build the 'shaders' target");
+            "build the 'vsd_shaders' target");
     }
 
     std::map<std::string, std::vector<std::string>> membership;

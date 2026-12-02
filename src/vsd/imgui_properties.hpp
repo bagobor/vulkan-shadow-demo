@@ -16,8 +16,6 @@
 
 #include <glm/vec3.hpp>
 
-#include <algorithm>
-#include <cstring>
 #include <functional>
 #include <string>
 #include <typeinfo>
@@ -41,6 +39,21 @@ inline const char* numberFormat(const PropertyAttributes& a, const char* fallbac
 
 inline ImGuiSliderFlags sliderFlags(const PropertyAttributes& a) {
     return a.logarithmic ? ImGuiSliderFlags_Logarithmic : ImGuiSliderFlags_None;
+}
+
+// InputText straight into a std::string, growing it as the user types, so a
+// value of any length is edited whole.
+inline bool inputString(const char* label, std::string& value) {
+    auto resize = [](ImGuiInputTextCallbackData* data) {
+        if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
+            auto* text = static_cast<std::string*>(data->UserData);
+            text->resize(static_cast<size_t>(data->BufTextLen));
+            data->Buf = text->data();
+        }
+        return 0;
+    };
+    return ImGui::InputText(label, value.data(), value.capacity() + 1,
+                            ImGuiInputTextFlags_CallbackResize, resize, &value);
 }
 
 // A number widget for any ImGui scalar type: a slider with both limits, else a
@@ -116,14 +129,8 @@ bool editProperty(T& object, const props::property& p, const char* disabledReaso
         }
         if (edited) changed = p.set(&object, v);
     } else if (type == typeid(std::string)) {
-        const std::string v = p.template get<T, std::string>(&object);
-        char              buffer[512];
-        const size_t      n = std::min(v.size(), sizeof(buffer) - 1);
-        std::memcpy(buffer, v.data(), n);
-        buffer[n] = '\0';
-        if (ImGui::InputText(label, buffer, sizeof(buffer))) {
-            changed = p.set(&object, std::string(buffer));
-        }
+        std::string v = p.template get<T, std::string>(&object);
+        if (detail::inputString(label, v)) changed = p.set(&object, v);
     } else {
         // No widget for this type: show its text form, if it has one.
         ImGui::LabelText(label, "%s", p.template get<T, std::string>(&object).c_str());

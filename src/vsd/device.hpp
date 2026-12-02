@@ -9,7 +9,9 @@
 namespace vsd {
 
 // A device another engine already made, for Device(const ExternalDevice&).
-// The renderer only reads these; it never destroys any of them.
+// The renderer only reads these; it never destroys any of them. The device must
+// support Vulkan 1.1 and its instance must have been created with apiVersion
+// 1.1 or later.
 struct ExternalDevice {
     VkInstance       instance       = VK_NULL_HANDLE;
     VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
@@ -135,6 +137,8 @@ private:
     void pickPhysicalDevice();
     void createLogicalDevice();
     void createCommandPool();
+    // Destroys what this object made; the destructor, and constructors that throw.
+    void release();
 
     bool validationEnabled_ = false;
     bool portabilityEnumeration_ = false;

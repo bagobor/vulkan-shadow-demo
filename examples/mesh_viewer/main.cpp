@@ -179,10 +179,19 @@ int main(int argc, char** argv) {
 
     try {
         if (!glfwInit()) throw std::runtime_error("glfwInit failed");
+        // Releases GLFW on every way out of this block, errors included.
+        struct Glfw {
+            GLFWwindow* window = nullptr;
+            ~Glfw() {
+                if (window) glfwDestroyWindow(window);
+                glfwTerminate();
+            }
+        } glfw;
         glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
         GLFWwindow* window = glfwCreateWindow(static_cast<int>(width), static_cast<int>(height),
                                               "vsd::render mesh viewer", nullptr, nullptr);
         if (!window) throw std::runtime_error("glfwCreateWindow failed");
+        glfw.window = window;
 
         vsd::Config config;
         config.ui               = false;  // no ImGui here
@@ -261,8 +270,6 @@ int main(int argc, char** argv) {
             // ~Renderer waits for the GPU; the swapchain and device follow it
             // out of this scope in reverse order of construction.
         }
-        glfwDestroyWindow(window);
-        glfwTerminate();
     } catch (const std::exception& error) {
         std::cerr << "error: " << error.what() << "\n";
         return 1;

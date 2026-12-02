@@ -93,27 +93,38 @@ bool deviceHasExtension(VkPhysicalDevice device, const char* name) {
 Device::Device(const Config& config,
                const std::vector<const char*>& requiredInstanceExtensions,
                const SurfaceFactory& makeSurface) {
-    createInstance(config, requiredInstanceExtensions);
-    if (validationEnabled_) createDebugMessenger();
+    // A constructor that throws never runs ~Device, so undo what was made.
+    try {
+        createInstance(config, requiredInstanceExtensions);
+        if (validationEnabled_) createDebugMessenger();
 
-    surface_ = makeSurface(instance_);
-    if (surface_ == VK_NULL_HANDLE) {
-        throw std::runtime_error("failed to create a window surface");
+        surface_ = makeSurface(instance_);
+        if (surface_ == VK_NULL_HANDLE) {
+            throw std::runtime_error("failed to create a window surface");
+        }
+
+        pickPhysicalDevice();
+        createLogicalDevice();
+        createCommandPool();
+    } catch (...) {
+        release();
+        throw;
     }
-
-    pickPhysicalDevice();
-    createLogicalDevice();
-    createCommandPool();
 }
 
 Device::Device(const Config& config) {
-    createInstance(config, {});
-    if (validationEnabled_) createDebugMessenger();
-    // surface_ stays null, which is what tells the steps below not to ask for
-    // presentation or the swapchain extension.
-    pickPhysicalDevice();
-    createLogicalDevice();
-    createCommandPool();
+    try {
+        createInstance(config, {});
+        if (validationEnabled_) createDebugMessenger();
+        // surface_ stays null, which is what tells the steps below not to ask
+        // for presentation or the swapchain extension.
+        pickPhysicalDevice();
+        createLogicalDevice();
+        createCommandPool();
+    } catch (...) {
+        release();
+        throw;
+    }
 }
 
 Device::Device(const ExternalDevice& external) : ownsDevice_(false) {
@@ -131,6 +142,14 @@ Device::Device(const ExternalDevice& external) : ownsDevice_(false) {
     device_         = external.device;
     graphicsQueue_  = presentQueue_  = external.queue;
     graphicsFamily_ = presentFamily_ = external.queueFamily;
+
+    // The renderer calls Vulkan 1.1 entry points (vkGetPhysicalDeviceFeatures2
+    // and friends) on this device, which a 1.0 device does not have.
+    VkPhysicalDeviceProperties baseProperties{};
+    vkGetPhysicalDeviceProperties(physicalDevice_, &baseProperties);
+    if (baseProperties.apiVersion < VK_API_VERSION_1_1) {
+        throw std::invalid_argument("ExternalDevice: the renderer needs a Vulkan 1.1 device");
+    }
 
     readPhysicalDeviceProperties();
     // What the device can do is not what its owner turned on.
@@ -152,8 +171,11 @@ Device::Device(const ExternalDevice& external) : ownsDevice_(false) {
     createCommandPool();
 }
 
-Device::~Device() {
+Device::~Device() { release(); }
+
+void Device::release() {
     if (commandPool_) vkDestroyCommandPool(device_, commandPool_, nullptr);
+    commandPool_ = VK_NULL_HANDLE;
     if (!ownsDevice_) return;
     if (device_) vkDestroyDevice(device_, nullptr);
     if (surface_) vkDestroySurfaceKHR(instance_, surface_, nullptr);

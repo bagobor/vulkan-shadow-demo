@@ -134,7 +134,7 @@ std::string shaderDirectory(const std::string& configured) {
         if (fileExists(dir + "/demo.spv")) return dir;
     }
     throw std::runtime_error(
-        "could not locate compiled shaders (demo.spv). Build the 'shaders' target, "
+        "could not locate compiled shaders (demo.spv). Build the 'vsd_shaders' target, "
         "or point VSD_SHADER_DIR at the directory holding the .spv files.");
 }
 
@@ -3661,7 +3661,6 @@ void Renderer::drawFrame(const FrameContext& frameContext) {
 
     updateUniforms(frame, frameContext);
 
-    VK_CHECK(vkResetFences(dev, 1, &frame.inFlight));
     VK_CHECK(vkResetCommandBuffer(frame.commandBuffer, 0));
 
     VkCommandBufferBeginInfo beginInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -3683,6 +3682,9 @@ void Renderer::drawFrame(const FrameContext& frameContext) {
     submit.pCommandBuffers      = &frame.commandBuffer;
     submit.signalSemaphoreCount = 1;
     submit.pSignalSemaphores    = &renderFinished_[imageIndex];
+    // Reset only now: a throw while recording must leave the fence signalled,
+    // or the next wait on this frame slot never returns.
+    VK_CHECK(vkResetFences(dev, 1, &frame.inFlight));
     VK_CHECK(vkQueueSubmit(device_.graphicsQueue(), 1, &submit, frame.inFlight));
 
     VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
@@ -3752,7 +3754,6 @@ void Renderer::render(const FrameContext& frameContext, const TargetImage& targe
     FrameResources&     frame       = frames_[currentFrame_];
     const VkFramebuffer framebuffer = beginTargetFrame(frame, frameContext, target, "render");
 
-    VK_CHECK(vkResetFences(device_.handle(), 1, &frame.inFlight));
     VK_CHECK(vkResetCommandBuffer(frame.commandBuffer, 0));
     VkCommandBufferBeginInfo beginInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -3763,6 +3764,8 @@ void Renderer::render(const FrameContext& frameContext, const TargetImage& targe
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.commandBufferCount = 1;
     submit.pCommandBuffers    = &frame.commandBuffer;
+    // As in drawFrame: reset just before the submit that signals it again.
+    VK_CHECK(vkResetFences(device_.handle(), 1, &frame.inFlight));
     VK_CHECK(vkQueueSubmit(device_.graphicsQueue(), 1, &submit, frame.inFlight));
 
     currentFrame_ = (currentFrame_ + 1) % kFramesInFlight;
