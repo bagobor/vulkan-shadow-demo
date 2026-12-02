@@ -16,22 +16,93 @@
 
 namespace vsd {
 
+// What a Renderer without a swapchain draws into. Every image handed to
+// render() or recordFrame() has this format and extent.
+struct RenderTarget {
+    // Any format usable as a colour attachment. The tonemap writes what
+    // colorMode asks for, so Srgb wants an _SRGB format (the hardware encodes
+    // the gamma), ExtendedLinear a float one and Hdr10 a 10-bit UNORM one.
+    VkFormat      format = VK_FORMAT_R8G8B8A8_SRGB;
+    VkExtent2D    extent{0, 0};
+    // The layout the image is left in. Its layout before the frame does not
+    // matter: the whole image is overwritten, so earlier contents are dropped.
+    VkImageLayout finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    ColorMode     colorMode   = ColorMode::Srgb;
+};
+
+// One image to draw into, made by the caller with COLOR_ATTACHMENT usage (plus
+// whatever its next user needs), and a 2D view of it.
+struct TargetImage {
+    VkImage     image = VK_NULL_HANDLE;
+    VkImageView view  = VK_NULL_HANDLE;
+};
+
+// Draws a SceneData in one of three ways, chosen by the constructor:
+//
+//   - Swapchain: drawFrame() acquires, renders and presents.
+//   - Image:     render() records and submits a frame into a VkImage you own.
+//   - Embedded:  recordFrame() records the frame into a command buffer you
+//                own and submit, on a Device adopted from your engine.
+//
+// The last two are the same constructor; a renderer may use both calls.
 class Renderer {
 public:
     // Called when the swapchain needs rebuilding; blocks while minimised.
     using ExtentProvider = std::function<VkExtent2D()>;
 
+    // Each frame of render() and recordFrame() uses one of this many sets of
+    // per-frame buffers, in turn. See recordFrame() for what that asks of you.
+    static constexpr uint32_t kFramesInFlight = 2;
+
     Renderer(const Device& device, Swapchain& swapchain, const Config& config, SceneData scene,
              ExtentProvider extentProvider);
+    // No swapchain: frames go into images you pass in. Throws
+    // std::invalid_argument for an empty extent, a final layout of UNDEFINED
+    // or PREINITIALIZED, or a format the device cannot render to.
+    Renderer(const Device& device, const Config& config, SceneData scene,
+             const RenderTarget& target);
     ~Renderer();
 
     Renderer(const Renderer&) = delete;
     Renderer& operator=(const Renderer&) = delete;
 
+    // Swapchain mode only; throws std::logic_error otherwise.
     void drawFrame(const FrameContext& frameContext);
     void notifyResize() { framebufferResized_ = true; }
 
-    // Captures the next rendered frame to a 24-bit BMP.
+    // Image mode: records one frame into `target` and submits it to the
+    // device's graphics queue. Returns without waiting; finish() waits. The
+    // image ends in RenderTarget::finalLayout, with its writes made available
+    // to whatever is submitted after it on that queue. Throws
+    // std::logic_error on a swapchain renderer.
+    void render(const FrameContext& frameContext, const TargetImage& target);
+    // Embedded mode: records one frame into `cmd`, which must be recording and
+    // outside a render pass, and submitted by you to a queue of the device's
+    // graphics family. Nothing is submitted here. The image ends in
+    // RenderTarget::finalLayout, its writes available to every later command
+    // (a subpass dependency to VK_SUBPASS_EXTERNAL with ALL_COMMANDS).
+    //
+    // The renderer keeps kFramesInFlight sets of per-frame buffers and cannot
+    // see your fences, so: before each render() or recordFrame(), the command
+    // buffer recorded kFramesInFlight calls earlier must have finished on the
+    // GPU. An engine that waits on its frame N-2 fence before recording frame
+    // N already does this. Throws std::logic_error on a swapchain renderer.
+    void recordFrame(VkCommandBuffer cmd, const FrameContext& frameContext,
+                     const TargetImage& target);
+    // Waits for every frame render() submitted. Not for recordFrame(): those
+    // were submitted by you.
+    void finish();
+    // Image and embedded modes: rebuilds the size-dependent images for a new
+    // extent. Waits for the device to go idle, so call it between frames,
+    // with no command buffer recorded by recordFrame() still unsubmitted.
+    void setTargetExtent(VkExtent2D extent);
+    // The swapchain's extent, or the render target's.
+    VkExtent2D extent() const;
+    bool hasSwapchain() const { return swapchain_ != nullptr; }
+
+    // Captures the next frame drawFrame() presents to a 24-bit BMP. Image and
+    // embedded modes ignore it, with a note on stderr: the image is yours to
+    // copy, see examples/offscreen.
     void requestScreenshot(std::string path) { screenshotPath_ = std::move(path); }
 
     // True when all six cube faces are rendered in one pass via VK_KHR_multiview.
@@ -45,13 +116,15 @@ public:
     // True when frosted transparent objects blur the view through them.
     bool usesRefraction() const { return useRefraction_; }
     // Records extra draws into the final pass, over the tonemapped image and
-    // before present: a UI, debug text, anything single-sampled. The demo hangs
+    // before present (or before the frame ends, without a swapchain): a UI,
+    // debug text, anything single-sampled. The demo hangs
     // its ImGui panel here. Pipelines it binds must be built against
     // overlayRenderPass(), subpass 0, VK_SAMPLE_COUNT_1_BIT.
     using OverlayRecorder = std::function<void(VkCommandBuffer)>;
     void setOverlay(OverlayRecorder overlay) { overlay_ = std::move(overlay); }
-    // Fixed for the renderer's lifetime: swapchain recreation keeps the format,
-    // so the pass (and any overlay pipeline compiled for it) stays valid.
+    // Fixed for the renderer's lifetime: swapchain recreation and
+    // setTargetExtent() keep the format, so the pass (and any overlay pipeline
+    // compiled for it) stays valid.
     VkRenderPass overlayRenderPass() const { return tonemapRenderPass_; }
     // True when depth of field was built, so FrameContext::dof takes effect.
     // It is decided once, at construction: a run that did not ask for it (a
@@ -141,7 +214,10 @@ public:
     const TextureStats& textureStats() const { return textureStats_; }
 
 private:
-    static constexpr uint32_t kFramesInFlight = 2;
+    // Both public constructors land here; `swapchain` is null without one.
+    Renderer(const Device& device, Swapchain* swapchain, const RenderTarget& target,
+             const Config& config, SceneData scene, ExtentProvider extentProvider);
+
     static constexpr uint32_t kCubeFaceCount  = 6;
     // Every shadow-casting light's six faces in one cube array, so the scene
     // pass reaches them all through a single descriptor and (with multiview)
@@ -201,6 +277,10 @@ private:
         bool            timestampsDof    = false;
         // DofUniforms, persistently mapped. Only when depth of field was built.
         Buffer          dofUniforms;
+        // Without a swapchain: the framebuffer around the image this frame
+        // drew into. Remade on the frame's next turn, when the GPU is done
+        // with it, so a caller may rotate or recreate its images freely.
+        VkFramebuffer   targetFramebuffer = VK_NULL_HANDLE;
     };
 
     // The half-resolution images depth of field renders through, in pass
@@ -272,8 +352,20 @@ private:
     void updateDofUniforms(FrameResources& frame, const FrameContext& frameContext);
     void recordShadowPass(VkCommandBuffer cmd, FrameResources& frame,
                           const FrameContext& frameContext);
-    void recordScenePass(VkCommandBuffer cmd, FrameResources& frame, uint32_t imageIndex,
+    void recordScenePass(VkCommandBuffer cmd, FrameResources& frame,
                          const FrameContext& frameContext);
+    // Everything from the first timestamp to the end of the tonemap pass,
+    // shared by all three modes. updateUniforms() must have run for `frame`.
+    void recordFrameCommands(VkCommandBuffer cmd, FrameResources& frame,
+                             const FrameContext& frameContext, VkFramebuffer tonemapFramebuffer);
+    // Waits for the frame's own fence, gathers its timestamps and fills its
+    // uniforms; then wraps `target` in a framebuffer. Image and embedded modes.
+    VkFramebuffer beginTargetFrame(FrameResources& frame, const FrameContext& frameContext,
+                                   const TargetImage& target, const char* call);
+    void requireNoSwapchain(const char* call) const;
+    VkFormat  targetFormat() const;
+    ColorMode targetColorMode() const;
+    float     targetAspectRatio() const;
     // One instanced draw per primitive, over all opaque objects. `textured`
     // binds each batch's material set as it goes; the shadow pass passes false,
     // because it shades nothing and its pipeline layout has no set 1 - and
@@ -301,7 +393,7 @@ private:
     // Fullscreen triangle: linear HDR in, display-encoded colour out. The
     // pipeline is tonemapPipeline_, or tonemapDofPipeline_ when depth of field
     // runs this frame and the composite has to happen here too.
-    void recordTonemap(VkCommandBuffer cmd, FrameResources& frame, uint32_t imageIndex,
+    void recordTonemap(VkCommandBuffer cmd, FrameResources& frame, VkFramebuffer framebuffer,
                        VkPipeline pipeline);
     // One fullscreen triangle into `framebuffer`, with the scene layout's set 0.
     void recordFullscreen(VkCommandBuffer cmd, FrameResources& frame, VkRenderPass pass,
@@ -314,7 +406,10 @@ private:
     std::unique_ptr<ShaderCatalog> shaders_;
 
     const Device&  device_;
-    Swapchain&     swapchain_;
+    // Null for a renderer that draws into caller images.
+    Swapchain*     swapchain_ = nullptr;
+    // Read only when swapchain_ is null.
+    RenderTarget   target_;
     Config         config_;
     ExtentProvider extentProvider_;
 
@@ -352,8 +447,8 @@ private:
     VkRenderPass sceneDofRenderPass_   = VK_NULL_HANDLE;
     VkRenderPass refractDofRenderPass_ = VK_NULL_HANDLE;
     VkRenderPass shadowRenderPass_  = VK_NULL_HANDLE;
-    // Turns the finished linear HDR image into whatever the swapchain wants.
-    // The only pass that touches a swapchain image.
+    // Turns the finished linear HDR image into whatever the swapchain (or the
+    // render target) wants. The only pass that touches the output image.
     VkRenderPass tonemapRenderPass_ = VK_NULL_HANDLE;
     // Depth of field's single-sample passes: one HDR target, one tile target,
     // and the gather/fill pair that writes near and far together.

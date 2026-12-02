@@ -8,6 +8,26 @@
 
 namespace vsd {
 
+// A device another engine already made, for Device(const ExternalDevice&).
+// The renderer only reads these; it never destroys any of them.
+struct ExternalDevice {
+    VkInstance       instance       = VK_NULL_HANDLE;
+    VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
+    VkDevice         device         = VK_NULL_HANDLE;
+    // A family with graphics; the renderer makes its own command pool on it.
+    uint32_t         queueFamily    = UINT32_MAX;
+    // A queue of that family. Used at construction for uploads (with
+    // vkQueueWaitIdle) and by Renderer::render(); never by recordFrame().
+    // Vulkan requires the caller not to use it from another thread meanwhile.
+    VkQueue          queue          = VK_NULL_HANDLE;
+    // What was enabled in vkCreateDevice. The renderer turns off what is
+    // missing where it can (independentBlend, samplerAnisotropy) and needs
+    // imageCubeArray. multiview is the Vulkan 1.1 feature; without it the
+    // shadow pass renders one cube face at a time.
+    VkPhysicalDeviceFeatures enabledFeatures{};
+    bool             multiviewEnabled = false;
+};
+
 // Instance + physical/logical device + queues + a command pool, plus the small
 // allocation helpers the rest of the demo needs.
 class Device {
@@ -19,12 +39,20 @@ public:
     Device(const Config& config,
            const std::vector<const char*>& requiredInstanceExtensions,
            const SurfaceFactory& makeSurface);
+    // Headless: no window, no surface, no swapchain extension. For a Renderer
+    // that draws into images (Renderer(device, config, scene, RenderTarget)).
+    explicit Device(const Config& config);
+    // Wraps a device another engine owns, so the renderer can record into that
+    // engine's command buffers and draw into its images. Only the command pool
+    // made here is destroyed with this object.
+    explicit Device(const ExternalDevice& external);
     ~Device();
 
     Device(const Device&) = delete;
     Device& operator=(const Device&) = delete;
 
     VkInstance       instance() const { return instance_; }
+    // VK_NULL_HANDLE for a headless or adopted device.
     VkSurfaceKHR     surface() const { return surface_; }
     VkPhysicalDevice physicalDevice() const { return physicalDevice_; }
     VkDevice         handle() const { return device_; }
@@ -45,6 +73,8 @@ public:
     bool     independentBlendSupported() const { return independentBlendSupported_; }
     // Cube array images and VK_IMAGE_VIEW_TYPE_CUBE_ARRAY views.
     bool     cubeArraySupported() const { return cubeArraySupported_; }
+    // Whether samplers may ask for anisotropic filtering.
+    bool     samplerAnisotropyEnabled() const { return samplerAnisotropyEnabled_; }
     // VK_EXT_swapchain_colorspace, which is what makes the surface report any
     // colour space beyond SRGB_NONLINEAR.
     bool     swapchainColorSpaceEnabled() const { return swapchainColorSpaceEnabled_; }
@@ -95,6 +125,8 @@ public:
 private:
     void createInstance(const Config& config,
                         const std::vector<const char*>& requiredInstanceExtensions);
+    // Properties, multiview limits and the queue family's timestamp bits.
+    void readPhysicalDeviceProperties();
     void createDebugMessenger();
     void pickPhysicalDevice();
     void createLogicalDevice();
@@ -102,6 +134,8 @@ private:
 
     bool validationEnabled_ = false;
     bool portabilityEnumeration_ = false;
+    // False for an adopted device: its instance and device are not ours.
+    bool ownsDevice_ = true;
 
     VkInstance               instance_       = VK_NULL_HANDLE;
     VkDebugUtilsMessengerEXT debugMessenger_ = VK_NULL_HANDLE;
@@ -121,6 +155,7 @@ private:
     bool     multiviewSupported_    = false;
     mutable bool independentBlendSupported_ = false;
     mutable bool cubeArraySupported_        = false;
+    bool     samplerAnisotropyEnabled_      = false;
     bool     swapchainColorSpaceEnabled_    = false;
     uint32_t maxMultiviewViewCount_ = 0;
     uint32_t timestampValidBits_    = 0;

@@ -88,7 +88,7 @@ Add `-DVSD_SAMPLE_MODELS=ON` to download the Khronos sample models that the
 | Topic | |
 | --- | --- |
 | [Features and gallery](docs/features.md) | What the demo shows, with screenshots |
-| [Using the renderer in another project](docs/library.md) | The `vsd::render` library: CMake, scenes, meshes and materials in code, properties for UIs |
+| [Using the renderer in another project](docs/library.md) | The `vsd::render` library: CMake, scenes, meshes and materials in code, properties for UIs, drawing offscreen or inside another engine |
 | [Building and running](docs/building.md) | Requirements, platform packages, Slang, sample models |
 | [The browser version](docs/web.md) | Live links, URL options, the Emscripten + WebGPU build |
 | [Controls and options](docs/usage.md) | Key bindings and every command-line flag |

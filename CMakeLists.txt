@@ -233,6 +233,7 @@ endif()
 # -------------------------------------------------------------------- examples
 if(VSD_BUILD_EXAMPLES)
     add_subdirectory(examples/mesh_viewer)
+    add_subdirectory(examples/offscreen)
 endif()
 
 # ----------------------------------------------------------------------- tests
@@ -305,4 +306,13 @@ vsd_warnings(shadow_twin_check)
 add_test(NAME shadow_twins COMMAND shadow_twin_check
          "${CMAKE_CURRENT_SOURCE_DIR}/assets/models/gltf/ChronographWatch.glb")
 set_tests_properties(shadow_twins PROPERTIES SKIP_RETURN_CODE 77)
+
+# The one GPU test: draws the same frames with Renderer::render() on a headless
+# Device and with Renderer::recordFrame() into an adopted engine's command
+# buffers, reads both images back and compares them. No Vulkan device (a CI
+# runner) exits 77, reported as skipped.
+if(VSD_BUILD_EXAMPLES)
+    add_test(NAME offscreen COMMAND vsd_offscreen)
+    set_tests_properties(offscreen PROPERTIES SKIP_RETURN_CODE 77)
+endif()
 endif()

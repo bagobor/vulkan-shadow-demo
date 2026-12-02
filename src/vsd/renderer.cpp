@@ -8,6 +8,8 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <stdexcept>
+#include <string>
 
 namespace vsd {
 namespace {
@@ -228,11 +230,36 @@ void uploadTexture(VkCommandBuffer cmd, VkBuffer staging, const Image& image) {
 
 Renderer::Renderer(const Device& device, Swapchain& swapchain, const Config& config,
                    SceneData scene, ExtentProvider extentProvider)
+    : Renderer(device, &swapchain, RenderTarget{}, config, std::move(scene),
+               std::move(extentProvider)) {}
+
+Renderer::Renderer(const Device& device, const Config& config, SceneData scene,
+                   const RenderTarget& target)
+    : Renderer(device, nullptr, target, config, std::move(scene), {}) {}
+
+Renderer::Renderer(const Device& device, Swapchain* swapchain, const RenderTarget& target,
+                   const Config& config, SceneData scene, ExtentProvider extentProvider)
     : device_(device),
       swapchain_(swapchain),
+      target_(target),
       config_(config),
       extentProvider_(std::move(extentProvider)),
       scene_(std::move(scene)) {
+    if (!swapchain_) {
+        if (target_.extent.width == 0 || target_.extent.height == 0) {
+            throw std::invalid_argument("RenderTarget: extent must not be empty");
+        }
+        if (target_.finalLayout == VK_IMAGE_LAYOUT_UNDEFINED ||
+            target_.finalLayout == VK_IMAGE_LAYOUT_PREINITIALIZED) {
+            throw std::invalid_argument(
+                "RenderTarget: finalLayout must be a layout the image can be used in");
+        }
+        if (!device_.formatSupports(target_.format, VK_IMAGE_TILING_OPTIMAL,
+                                    VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) {
+            throw std::invalid_argument(
+                "RenderTarget: the device cannot render to this format");
+        }
+    }
     // The multiview variant of the module is only usable where the device
     // supports the feature, since OpCapability MultiView is module-wide.
     shadowViewCount_ = std::max(config_.shadowLightCount, 1u) * kCubeFaceCount;
@@ -278,6 +305,7 @@ Renderer::~Renderer() {
     renderFinished_.clear();
 
     for (FrameResources& frame : frames_) {
+        if (frame.targetFramebuffer) vkDestroyFramebuffer(dev, frame.targetFramebuffer, nullptr);
         if (frame.timestampPool) vkDestroyQueryPool(dev, frame.timestampPool, nullptr);
         if (frame.imageAvailable) vkDestroySemaphore(dev, frame.imageAvailable, nullptr);
         if (frame.inFlight) vkDestroyFence(dev, frame.inFlight, nullptr);
@@ -874,14 +902,15 @@ void Renderer::createRenderPasses() {
     // swapchain format exists.
     {
         VkAttachmentDescription present{};
-        present.format         = swapchain_.imageFormat();
+        present.format         = targetFormat();
         present.samples        = VK_SAMPLE_COUNT_1_BIT;
         present.loadOp         = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         present.storeOp        = VK_ATTACHMENT_STORE_OP_STORE;
         present.stencilLoadOp  = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         present.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
         present.initialLayout  = VK_IMAGE_LAYOUT_UNDEFINED;
-        present.finalLayout    = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        present.finalLayout    = swapchain_ ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
+                                            : target_.finalLayout;
 
         VkAttachmentReference presentRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
 
@@ -890,7 +919,7 @@ void Renderer::createRenderPasses() {
         subpass.colorAttachmentCount = 1;
         subpass.pColorAttachments    = &presentRef;
 
-        std::array<VkSubpassDependency, 2> dependencies{};
+        std::vector<VkSubpassDependency> dependencies(swapchain_ ? 2 : 3);
         // Do not overwrite an image still being presented.
         dependencies[0].srcSubpass    = VK_SUBPASS_EXTERNAL;
         dependencies[0].dstSubpass    = 0;
@@ -909,6 +938,20 @@ void Renderer::createRenderPasses() {
         if (dofAvailable_) {
             dependencies[1].srcStageMask  |= VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
             dependencies[1].srcAccessMask |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        }
+        // Without a swapchain the image's last user is the caller - a copy, a
+        // sampling pass, its own render pass - and so is its next one. Wait for
+        // whatever came before, and make the result visible to everything
+        // after: the renderer cannot know which stage that is.
+        if (!swapchain_) {
+            dependencies[0].srcStageMask  = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+            dependencies[0].srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+            dependencies[2].srcSubpass    = 0;
+            dependencies[2].dstSubpass    = VK_SUBPASS_EXTERNAL;
+            dependencies[2].srcStageMask  = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+            dependencies[2].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            dependencies[2].dstStageMask  = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+            dependencies[2].dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
         }
 
         VkRenderPassCreateInfo info{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
@@ -1455,9 +1498,9 @@ void Renderer::createMaterialResources() {
         info.addressModeV  = desc.wrapV;
         info.addressModeW  = VK_SAMPLER_ADDRESS_MODE_REPEAT;
         info.maxLod        = VK_LOD_CLAMP_NONE;
-        // Grazing angles are where a mipped map turns to mush; the feature is
-        // already enabled on the device for exactly this.
-        info.anisotropyEnable = VK_TRUE;
+        // Grazing angles are where a mipped map turns to mush. Our own device
+        // enables the feature wherever it exists; an adopted one may not have.
+        info.anisotropyEnable = device_.samplerAnisotropyEnabled() ? VK_TRUE : VK_FALSE;
         info.maxAnisotropy    = std::min(16.0f, maxAnisotropy);
         VkSampler sampler = VK_NULL_HANDLE;
         VK_CHECK(vkCreateSampler(dev, &info, nullptr, &sampler));
@@ -2347,7 +2390,7 @@ void Renderer::createFrameResources() {
 }
 
 void Renderer::createSwapchainDependents() {
-    const VkExtent2D extent = swapchain_.extent();
+    const VkExtent2D extent = this->extent();
 
     // The image the scene is composited into, and the one everything after it
     // samples. Under MSAA the two differ; without it they are the same image.
@@ -2439,9 +2482,12 @@ void Renderer::createSwapchainDependents() {
     sceneFramebuffer_ = buildSceneFramebuffer(sceneRenderPass_);
     if (useRefraction_) refractFramebuffer_ = buildSceneFramebuffer(refractRenderPass_);
 
-    tonemapFramebuffers_.resize(swapchain_.imageCount());
-    for (uint32_t i = 0; i < swapchain_.imageCount(); ++i) {
-        VkImageView             view = swapchain_.imageView(i);
+    // Without a swapchain the tonemap framebuffer wraps whichever image the
+    // caller passes, so it is made per frame instead (beginTargetFrame).
+    const uint32_t imageCount = swapchain_ ? swapchain_->imageCount() : 0;
+    tonemapFramebuffers_.resize(imageCount);
+    for (uint32_t i = 0; i < imageCount; ++i) {
+        VkImageView             view = swapchain_->imageView(i);
         VkFramebufferCreateInfo info{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
         info.renderPass      = tonemapRenderPass_;
         info.attachmentCount = 1;
@@ -2522,11 +2568,11 @@ void Renderer::createSwapchainDependents() {
     // Signalling "rendering finished" per frame in flight would be ambiguous
     // when the swapchain has more images than frames, so it is per image.
     VkSemaphoreCreateInfo semaphoreInfo{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-    renderFinished_.resize(swapchain_.imageCount());
+    renderFinished_.resize(imageCount);
     for (VkSemaphore& semaphore : renderFinished_) {
         VK_CHECK(vkCreateSemaphore(device_.handle(), &semaphoreInfo, nullptr, &semaphore));
     }
-    imagesInFlight_.assign(swapchain_.imageCount(), VK_NULL_HANDLE);
+    imagesInFlight_.assign(imageCount, VK_NULL_HANDLE);
 }
 
 void Renderer::destroySwapchainDependents() {
@@ -2552,7 +2598,7 @@ void Renderer::destroySwapchainDependents() {
 }
 
 void Renderer::createDofTargets() {
-    const VkExtent2D full = swapchain_.extent();
+    const VkExtent2D full = extent();
     // Rounded up, so the half-resolution grid covers an odd full extent.
     dof_.half  = {(full.width + 1) / 2, (full.height + 1) / 2};
     dof_.tiles = {(dof_.half.width + kDofTileSize - 1) / kDofTileSize,
@@ -2621,7 +2667,7 @@ void Renderer::recreateSwapchain() {
     const VkExtent2D extent = extentProvider_();
     device_.waitIdle();
     destroySwapchainDependents();
-    swapchain_.recreate(extent);
+    swapchain_->recreate(extent);
     createSwapchainDependents();
     // The readback buffer is sized for the old extent.
     device_.destroyBuffer(screenshotBuffer_);
@@ -2674,13 +2720,13 @@ void Renderer::updateUniforms(FrameResources& frame, const FrameContext& frameCo
     // material does not step.
     uniforms.frost = glm::vec4(useScatter_ ? config_.frostTexelRadius : 0.0f,
                                kFrostRampGain, 0.0f, 0.0f);
-    const VkExtent2D extent = swapchain_.extent();
+    const VkExtent2D extent = this->extent();
     uniforms.screen = glm::vec4(1.0f / static_cast<float>(extent.width),
                                 1.0f / static_cast<float>(extent.height),
                                 static_cast<float>(backdropMipLevels_ - 1),
                                 useRefraction_ ? 1.0f : 0.0f);
     uniforms.tonemap = glm::vec4(frameContext.exposure,
-                                 static_cast<float>(swapchain_.colorMode()), 0.0f, 0.0f);
+                                 static_cast<float>(targetColorMode()), 0.0f, 0.0f);
     std::memcpy(frame.uniforms.mapped, &uniforms, sizeof(uniforms));
 
     // Six views per light. Deliberately *not* Y-flipped: with the up vectors in
@@ -2747,10 +2793,10 @@ void Renderer::updateDofUniforms(FrameResources& frame, const FrameContext& fram
     if (!dofAvailable_ || !frameContext.dof.enabled) return;
 
     const DofSettings& settings = frameContext.dof;
-    const VkExtent2D   extent   = swapchain_.extent();
+    const VkExtent2D   extent   = this->extent();
     const LensModel    lens     = evaluateLens(settings, frameContext.proj,
                                                static_cast<float>(extent.height),
-                                               swapchain_.aspectRatio());
+                                               targetAspectRatio());
     // The skip rule. If no depth the camera can see would blur by half a
     // pixel, the frame is recorded exactly as with depth of field off - which
     // is what makes --max-blur 0, or a lens that is sharp everywhere, cost
@@ -3041,7 +3087,7 @@ void Renderer::updateBackdrop(VkCommandBuffer cmd) {
     // opaque scene in linear floating point, which is exactly what a frosted
     // surface looks through, and in the space the blend wants it in.
     VkImage          source = hdrResolve_.handle;
-    const VkExtent2D extent = swapchain_.extent();
+    const VkExtent2D extent = this->extent();
 
     transitionImageLayout(cmd, backdrop_.handle, VK_IMAGE_LAYOUT_UNDEFINED,
                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
@@ -3103,9 +3149,9 @@ void Renderer::updateBackdrop(VkCommandBuffer cmd) {
                           backdropMipLevels_ - 1);
 }
 
-void Renderer::recordScenePass(VkCommandBuffer cmd, FrameResources& frame, uint32_t imageIndex,
+void Renderer::recordScenePass(VkCommandBuffer cmd, FrameResources& frame,
                                const FrameContext& /*frameContext*/) {
-    const VkExtent2D extent = swapchain_.extent();
+    const VkExtent2D extent = this->extent();
 
     std::vector<VkClearValue> clears(msaaSamples_ != VK_SAMPLE_COUNT_1_BIT ? 3 : 2);
     clears[0].color        = {{kSkyColor.r, kSkyColor.g, kSkyColor.b, 1.0f}};
@@ -3180,12 +3226,12 @@ void Renderer::recordScenePass(VkCommandBuffer cmd, FrameResources& frame, uint3
 }
 
 void Renderer::recordTonemap(VkCommandBuffer cmd, FrameResources& frame,
-                             uint32_t imageIndex, VkPipeline pipeline) {
-    const VkExtent2D extent = swapchain_.extent();
+                             VkFramebuffer framebuffer, VkPipeline pipeline) {
+    const VkExtent2D extent = this->extent();
 
     VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     begin.renderPass  = tonemapRenderPass_;
-    begin.framebuffer = tonemapFramebuffers_[imageIndex];
+    begin.framebuffer = framebuffer;
     begin.renderArea  = {{0, 0}, extent};
     vkCmdBeginRenderPass(cmd, &begin, VK_SUBPASS_CONTENTS_INLINE);
 
@@ -3246,8 +3292,8 @@ void Renderer::recordDof(VkCommandBuffer cmd, FrameResources& frame) {
 }
 
 void Renderer::recordScreenshotCopy(VkCommandBuffer cmd, uint32_t imageIndex) {
-    const VkExtent2D extent = swapchain_.extent();
-    VkImage          image  = swapchain_.image(imageIndex);
+    const VkExtent2D extent = this->extent();
+    VkImage          image  = swapchain_->image(imageIndex);
 
     // The render pass left the image in PRESENT_SRC_KHR; we still own it here.
     transitionImageLayout(cmd, image, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
@@ -3288,7 +3334,7 @@ void Renderer::writeScreenshotFile() {
     // carry a PQ or linear signal rather than sRGB bytes - so a BMP, which is
     // 8-bit sRGB by definition, has to be brought back down deliberately rather
     // than by reinterpreting bytes.
-    const VkFormat format = swapchain_.imageFormat();
+    const VkFormat format = swapchain_->imageFormat();
     const uint32_t texelBytes = swapchainBytesPerTexel(format);
     const bool     halfFloat  = format == VK_FORMAT_R16G16B16A16_SFLOAT;
     const bool bgra = format == VK_FORMAT_B8G8R8A8_SRGB ||
@@ -3296,7 +3342,7 @@ void Renderer::writeScreenshotFile() {
     const bool packed10 = format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ||
                           format == VK_FORMAT_A2R10G10B10_UNORM_PACK32;
     const bool bgrPacked = format == VK_FORMAT_A2R10G10B10_UNORM_PACK32;
-    const ColorMode colorMode = swapchain_.colorMode();
+    const ColorMode colorMode = swapchain_->colorMode();
 
     const uint32_t rowStride  = width * 3;
     const uint32_t rowPadding = (4 - (rowStride % 4)) % 4;
@@ -3468,7 +3514,78 @@ Renderer::GpuTimings Renderer::gpuTimings() const {
     return timings;
 }
 
+VkExtent2D Renderer::extent() const {
+    return swapchain_ ? swapchain_->extent() : target_.extent;
+}
+
+VkFormat Renderer::targetFormat() const {
+    return swapchain_ ? swapchain_->imageFormat() : target_.format;
+}
+
+ColorMode Renderer::targetColorMode() const {
+    return swapchain_ ? swapchain_->colorMode() : target_.colorMode;
+}
+
+float Renderer::targetAspectRatio() const {
+    if (swapchain_) return swapchain_->aspectRatio();
+    return static_cast<float>(target_.extent.width) / static_cast<float>(target_.extent.height);
+}
+
+void Renderer::requireNoSwapchain(const char* call) const {
+    if (swapchain_) {
+        throw std::logic_error(std::string("Renderer::") + call +
+                               " draws into caller images; this renderer presents to a "
+                               "swapchain, use drawFrame()");
+    }
+}
+
+void Renderer::recordFrameCommands(VkCommandBuffer cmd, FrameResources& frame,
+                                   const FrameContext& frameContext,
+                                   VkFramebuffer tonemapFramebuffer) {
+    if (timestampsEnabled_) {
+        vkCmdResetQueryPool(cmd, frame.timestampPool, 0, timestampCount());
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, frame.timestampPool, 0);
+    }
+
+    // --bench-repeat: the same work again, back to back. All shadow passes
+    // first and then all scene passes, so the stamp between them still splits
+    // the two. Each repetition clears and redraws its targets, so the image is
+    // the same as with one.
+    const uint32_t repeat = config_.benchRepeat;
+    for (uint32_t r = 0; r < repeat; ++r) recordShadowPass(cmd, frame, frameContext);
+
+    const auto stamp = [&](uint32_t query) {
+        if (!timestampsEnabled_) return;
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, frame.timestampPool,
+                            query);
+    };
+    stamp(1);
+
+    for (uint32_t r = 0; r < repeat; ++r) recordScenePass(cmd, frame, frameContext);
+
+    if (!dofAvailable_) {
+        // Exactly the order a renderer without depth of field always had:
+        // scene, tonemap, then the one stamp that closes both.
+        recordTonemap(cmd, frame, tonemapFramebuffer, tonemapPipeline_);
+        stamp(2);
+    } else {
+        stamp(2);
+        if (frameDofActive_) recordDof(cmd, frame);
+        stamp(3);
+        recordTonemap(cmd, frame, tonemapFramebuffer,
+                      frameDofActive_ ? tonemapDofPipeline_ : tonemapPipeline_);
+        stamp(4);
+    }
+    frame.timestampsQueued = timestampsEnabled_;
+    frame.timestampsDof    = frameDofActive_;
+}
+
 void Renderer::drawFrame(const FrameContext& frameContext) {
+    if (!swapchain_) {
+        throw std::logic_error(
+            "Renderer::drawFrame presents to a swapchain; this renderer has none, "
+            "use render() or recordFrame()");
+    }
     VkDevice        dev   = device_.handle();
     FrameResources& frame = frames_[currentFrame_];
 
@@ -3476,7 +3593,7 @@ void Renderer::drawFrame(const FrameContext& frameContext) {
     collectTimestamps(frame);
 
     uint32_t imageIndex = 0;
-    VkResult acquired = vkAcquireNextImageKHR(dev, swapchain_.handle(), UINT64_MAX,
+    VkResult acquired = vkAcquireNextImageKHR(dev, swapchain_->handle(), UINT64_MAX,
                                               frame.imageAvailable, VK_NULL_HANDLE, &imageIndex);
     if (acquired == VK_ERROR_OUT_OF_DATE_KHR) {
         recreateSwapchain();
@@ -3490,17 +3607,17 @@ void Renderer::drawFrame(const FrameContext& frameContext) {
     }
     imagesInFlight_[imageIndex] = frame.inFlight;
 
-    const bool wantScreenshot = !screenshotPath_.empty() && swapchain_.supportsReadback();
-    if (wantScreenshot && screenshotExtent_.width != swapchain_.extent().width) {
+    const bool wantScreenshot = !screenshotPath_.empty() && swapchain_->supportsReadback();
+    if (wantScreenshot && screenshotExtent_.width != swapchain_->extent().width) {
         device_.destroyBuffer(screenshotBuffer_);
-        screenshotExtent_ = swapchain_.extent();
+        screenshotExtent_ = swapchain_->extent();
         screenshotBuffer_ = device_.createBuffer(
             static_cast<VkDeviceSize>(screenshotExtent_.width) * screenshotExtent_.height *
-                swapchainBytesPerTexel(swapchain_.imageFormat()),
+                swapchainBytesPerTexel(swapchain_->imageFormat()),
             VK_BUFFER_USAGE_TRANSFER_DST_BIT,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
     }
-    if (!screenshotPath_.empty() && !swapchain_.supportsReadback()) {
+    if (!screenshotPath_.empty() && !swapchain_->supportsReadback()) {
         std::cerr << "screenshots unsupported: this surface cannot be a transfer source\n";
         screenshotPath_.clear();
     }
@@ -3514,45 +3631,8 @@ void Renderer::drawFrame(const FrameContext& frameContext) {
     beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     VK_CHECK(vkBeginCommandBuffer(frame.commandBuffer, &beginInfo));
 
-    if (timestampsEnabled_) {
-        vkCmdResetQueryPool(frame.commandBuffer, frame.timestampPool, 0, timestampCount());
-        vkCmdWriteTimestamp(frame.commandBuffer, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                            frame.timestampPool, 0);
-    }
-
-    // --bench-repeat: the same work again, back to back. All shadow passes
-    // first and then all scene passes, so the stamp between them still splits
-    // the two. Each repetition clears and redraws its targets, so the image is
-    // the same as with one.
-    const uint32_t repeat = config_.benchRepeat;
-    for (uint32_t r = 0; r < repeat; ++r) recordShadowPass(frame.commandBuffer, frame, frameContext);
-
-    const auto stamp = [&](uint32_t query) {
-        if (!timestampsEnabled_) return;
-        vkCmdWriteTimestamp(frame.commandBuffer, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                            frame.timestampPool, query);
-    };
-    stamp(1);
-
-    for (uint32_t r = 0; r < repeat; ++r) {
-        recordScenePass(frame.commandBuffer, frame, imageIndex, frameContext);
-    }
-
-    if (!dofAvailable_) {
-        // Exactly the order a renderer without depth of field always had:
-        // scene, tonemap, then the one stamp that closes both.
-        recordTonemap(frame.commandBuffer, frame, imageIndex, tonemapPipeline_);
-        stamp(2);
-    } else {
-        stamp(2);
-        if (frameDofActive_) recordDof(frame.commandBuffer, frame);
-        stamp(3);
-        recordTonemap(frame.commandBuffer, frame, imageIndex,
-                      frameDofActive_ ? tonemapDofPipeline_ : tonemapPipeline_);
-        stamp(4);
-    }
-    frame.timestampsQueued = timestampsEnabled_;
-    frame.timestampsDof    = frameDofActive_;
+    recordFrameCommands(frame.commandBuffer, frame, frameContext,
+                        tonemapFramebuffers_[imageIndex]);
     if (wantScreenshot) recordScreenshotCopy(frame.commandBuffer, imageIndex);
 
     VK_CHECK(vkEndCommandBuffer(frame.commandBuffer));
@@ -3572,7 +3652,7 @@ void Renderer::drawFrame(const FrameContext& frameContext) {
     present.waitSemaphoreCount = 1;
     present.pWaitSemaphores    = &renderFinished_[imageIndex];
     present.swapchainCount     = 1;
-    VkSwapchainKHR swapchainHandle = swapchain_.handle();
+    VkSwapchainKHR swapchainHandle = swapchain_->handle();
     present.pSwapchains            = &swapchainHandle;
     present.pImageIndices          = &imageIndex;
 
@@ -3592,6 +3672,103 @@ void Renderer::drawFrame(const FrameContext& frameContext) {
     }
 
     currentFrame_ = (currentFrame_ + 1) % kFramesInFlight;
+}
+
+VkFramebuffer Renderer::beginTargetFrame(FrameResources& frame, const FrameContext& frameContext,
+                                         const TargetImage& target, const char* call) {
+    requireNoSwapchain(call);
+    if (target.view == VK_NULL_HANDLE) {
+        throw std::invalid_argument(std::string("Renderer::") + call +
+                                    ": the target image needs a view");
+    }
+    if (!screenshotPath_.empty()) {
+        std::cerr << "note: requestScreenshot only captures drawFrame(); without a swapchain "
+                     "the image is yours to read back\n";
+        screenshotPath_.clear();
+    }
+
+    // render() fences its own submissions. recordFrame() never resets the
+    // fence, so after one of those this returns at once and the caller's
+    // promise (see recordFrame) is what keeps the slot safe to reuse.
+    VK_CHECK(vkWaitForFences(device_.handle(), 1, &frame.inFlight, VK_TRUE, UINT64_MAX));
+    collectTimestamps(frame);
+    updateUniforms(frame, frameContext);
+
+    // The framebuffer this slot used last time belongs to a finished frame.
+    if (frame.targetFramebuffer) {
+        vkDestroyFramebuffer(device_.handle(), frame.targetFramebuffer, nullptr);
+        frame.targetFramebuffer = VK_NULL_HANDLE;
+    }
+    const VkExtent2D        size = extent();
+    VkFramebufferCreateInfo info{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+    info.renderPass      = tonemapRenderPass_;
+    info.attachmentCount = 1;
+    info.pAttachments    = &target.view;
+    info.width           = size.width;
+    info.height          = size.height;
+    info.layers          = 1;
+    VK_CHECK(vkCreateFramebuffer(device_.handle(), &info, nullptr, &frame.targetFramebuffer));
+    return frame.targetFramebuffer;
+}
+
+void Renderer::render(const FrameContext& frameContext, const TargetImage& target) {
+    FrameResources&     frame       = frames_[currentFrame_];
+    const VkFramebuffer framebuffer = beginTargetFrame(frame, frameContext, target, "render");
+
+    VK_CHECK(vkResetFences(device_.handle(), 1, &frame.inFlight));
+    VK_CHECK(vkResetCommandBuffer(frame.commandBuffer, 0));
+    VkCommandBufferBeginInfo beginInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    VK_CHECK(vkBeginCommandBuffer(frame.commandBuffer, &beginInfo));
+    recordFrameCommands(frame.commandBuffer, frame, frameContext, framebuffer);
+    VK_CHECK(vkEndCommandBuffer(frame.commandBuffer));
+
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers    = &frame.commandBuffer;
+    VK_CHECK(vkQueueSubmit(device_.graphicsQueue(), 1, &submit, frame.inFlight));
+
+    currentFrame_ = (currentFrame_ + 1) % kFramesInFlight;
+}
+
+void Renderer::recordFrame(VkCommandBuffer cmd, const FrameContext& frameContext,
+                           const TargetImage& target) {
+    if (cmd == VK_NULL_HANDLE) {
+        throw std::invalid_argument("Renderer::recordFrame needs a command buffer");
+    }
+    FrameResources&     frame       = frames_[currentFrame_];
+    const VkFramebuffer framebuffer =
+        beginTargetFrame(frame, frameContext, target, "recordFrame");
+    recordFrameCommands(cmd, frame, frameContext, framebuffer);
+    currentFrame_ = (currentFrame_ + 1) % kFramesInFlight;
+}
+
+void Renderer::finish() {
+    std::array<VkFence, kFramesInFlight> fences{};
+    for (uint32_t i = 0; i < kFramesInFlight; ++i) fences[i] = frames_[i].inFlight;
+    VK_CHECK(vkWaitForFences(device_.handle(), kFramesInFlight, fences.data(), VK_TRUE,
+                             UINT64_MAX));
+}
+
+void Renderer::setTargetExtent(VkExtent2D newExtent) {
+    requireNoSwapchain("setTargetExtent");
+    if (newExtent.width == 0 || newExtent.height == 0) {
+        throw std::invalid_argument("Renderer::setTargetExtent: the extent must not be empty");
+    }
+    if (newExtent.width == target_.extent.width && newExtent.height == target_.extent.height) {
+        return;
+    }
+    // Everything sized to the target is about to go; nothing may still use it.
+    device_.waitIdle();
+    for (FrameResources& frame : frames_) {
+        if (frame.targetFramebuffer) {
+            vkDestroyFramebuffer(device_.handle(), frame.targetFramebuffer, nullptr);
+            frame.targetFramebuffer = VK_NULL_HANDLE;
+        }
+    }
+    destroySwapchainDependents();
+    target_.extent = newExtent;
+    createSwapchainDependents();
 }
 
 }  // namespace vsd

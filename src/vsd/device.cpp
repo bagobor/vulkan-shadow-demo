@@ -5,6 +5,7 @@
 #include <cstring>
 #include <iostream>
 #include <set>
+#include <stdexcept>
 
 namespace vsd {
 
@@ -105,8 +106,55 @@ Device::Device(const Config& config,
     createCommandPool();
 }
 
+Device::Device(const Config& config) {
+    createInstance(config, {});
+    if (validationEnabled_) createDebugMessenger();
+    // surface_ stays null, which is what tells the steps below not to ask for
+    // presentation or the swapchain extension.
+    pickPhysicalDevice();
+    createLogicalDevice();
+    createCommandPool();
+}
+
+Device::Device(const ExternalDevice& external) : ownsDevice_(false) {
+    if (!external.instance || !external.physicalDevice || !external.device ||
+        !external.queue || external.queueFamily == UINT32_MAX) {
+        throw std::invalid_argument(
+            "ExternalDevice needs an instance, physical device, device, queue and its family");
+    }
+    if (!external.enabledFeatures.imageCubeArray) {
+        throw std::invalid_argument(
+            "ExternalDevice: the renderer needs the imageCubeArray feature enabled");
+    }
+    instance_       = external.instance;
+    physicalDevice_ = external.physicalDevice;
+    device_         = external.device;
+    graphicsQueue_  = presentQueue_  = external.queue;
+    graphicsFamily_ = presentFamily_ = external.queueFamily;
+
+    readPhysicalDeviceProperties();
+    // What the device can do is not what its owner turned on.
+    multiviewSupported_        = multiviewSupported_ && external.multiviewEnabled;
+    independentBlendSupported_ = external.enabledFeatures.independentBlend == VK_TRUE;
+    cubeArraySupported_        = true;
+    samplerAnisotropyEnabled_  = external.enabledFeatures.samplerAnisotropy == VK_TRUE;
+
+    uint32_t familyCount = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice_, &familyCount, nullptr);
+    std::vector<VkQueueFamilyProperties> families(familyCount);
+    vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice_, &familyCount, families.data());
+    if (graphicsFamily_ >= familyCount ||
+        !(families[graphicsFamily_].queueFlags & VK_QUEUE_GRAPHICS_BIT)) {
+        throw std::invalid_argument("ExternalDevice: queueFamily has no graphics");
+    }
+    timestampValidBits_ = families[graphicsFamily_].timestampValidBits;
+
+    createCommandPool();
+}
+
 Device::~Device() {
     if (commandPool_) vkDestroyCommandPool(device_, commandPool_, nullptr);
+    if (!ownsDevice_) return;
     if (device_) vkDestroyDevice(device_, nullptr);
     if (surface_) vkDestroySurfaceKHR(instance_, surface_, nullptr);
     if (debugMessenger_) {
@@ -129,8 +177,11 @@ void Device::createInstance(const Config& config,
     if (validationEnabled_) extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
 
     // Adds the HDR colour-space enum values to what the surface may advertise.
-    // Enabling it costs nothing when no HDR space is offered or asked for.
-    if (hasInstanceExtension(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME)) {
+    // Enabling it costs nothing when no HDR space is offered or asked for. It
+    // needs VK_KHR_surface, so a headless instance (no extensions asked for by
+    // a windowing layer) goes without.
+    if (!requiredInstanceExtensions.empty() &&
+        hasInstanceExtension(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME)) {
         extensions.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
         swapchainColorSpaceEnabled_ = true;
     }
@@ -218,8 +269,12 @@ void Device::pickPhysicalDevice() {
     std::vector<VkPhysicalDevice> devices(count);
     VK_CHECK(vkEnumeratePhysicalDevices(instance_, &count, devices.data()));
 
+    // Headless, nothing is presented: any device with a graphics queue will do.
+    const bool presenting = surface_ != VK_NULL_HANDLE;
     auto scoreOf = [&](VkPhysicalDevice candidate) -> int {
-        if (!deviceHasExtension(candidate, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) return -1;
+        if (presenting && !deviceHasExtension(candidate, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
+            return -1;
+        }
 
         uint32_t familyCount = 0;
         vkGetPhysicalDeviceQueueFamilyProperties(candidate, &familyCount, nullptr);
@@ -229,8 +284,8 @@ void Device::pickPhysicalDevice() {
         bool graphics = false, present = false;
         for (uint32_t i = 0; i < familyCount; ++i) {
             if (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) graphics = true;
-            VkBool32 supported = VK_FALSE;
-            vkGetPhysicalDeviceSurfaceSupportKHR(candidate, i, surface_, &supported);
+            VkBool32 supported = presenting ? VK_FALSE : VK_TRUE;
+            if (presenting) vkGetPhysicalDeviceSurfaceSupportKHR(candidate, i, surface_, &supported);
             if (supported) present = true;
         }
         if (!graphics || !present) return -1;
@@ -248,8 +303,41 @@ void Device::pickPhysicalDevice() {
             physicalDevice_ = candidate;
         }
     }
-    if (best < 0) throw std::runtime_error("no GPU supports both presentation and swapchains");
+    if (best < 0) {
+        throw std::runtime_error(presenting ? "no GPU supports both presentation and swapchains"
+                                            : "no GPU has a graphics queue");
+    }
 
+    readPhysicalDeviceProperties();
+
+    uint32_t familyCount = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice_, &familyCount, nullptr);
+    std::vector<VkQueueFamilyProperties> families(familyCount);
+    vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice_, &familyCount, families.data());
+    for (uint32_t i = 0; i < familyCount; ++i) {
+        VkBool32 canPresent = VK_FALSE;
+        const bool canDraw = (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0;
+        // Headless, the "present" queue is just the graphics queue.
+        if (presenting) {
+            vkGetPhysicalDeviceSurfaceSupportKHR(physicalDevice_, i, surface_, &canPresent);
+        } else {
+            canPresent = canDraw ? VK_TRUE : VK_FALSE;
+        }
+        // Prefer a single family that can do both.
+        if (canDraw && canPresent) {
+            graphicsFamily_ = presentFamily_ = i;
+            timestampValidBits_ = families[i].timestampValidBits;
+            break;
+        }
+        if (canDraw && graphicsFamily_ == UINT32_MAX) {
+            graphicsFamily_     = i;
+            timestampValidBits_ = families[i].timestampValidBits;
+        }
+        if (canPresent && presentFamily_ == UINT32_MAX) presentFamily_ = i;
+    }
+}
+
+void Device::readPhysicalDeviceProperties() {
     vkGetPhysicalDeviceProperties(physicalDevice_, &properties_);
 
     VkPhysicalDeviceMultiviewFeatures multiviewFeatures{
@@ -266,31 +354,11 @@ void Device::pickPhysicalDevice() {
 
     multiviewSupported_    = multiviewFeatures.multiview == VK_TRUE;
     maxMultiviewViewCount_ = multiviewProperties.maxMultiviewViewCount;
-
-    uint32_t familyCount = 0;
-    vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice_, &familyCount, nullptr);
-    std::vector<VkQueueFamilyProperties> families(familyCount);
-    vkGetPhysicalDeviceQueueFamilyProperties(physicalDevice_, &familyCount, families.data());
-    for (uint32_t i = 0; i < familyCount; ++i) {
-        VkBool32 canPresent = VK_FALSE;
-        vkGetPhysicalDeviceSurfaceSupportKHR(physicalDevice_, i, surface_, &canPresent);
-        const bool canDraw = (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0;
-        // Prefer a single family that can do both.
-        if (canDraw && canPresent) {
-            graphicsFamily_ = presentFamily_ = i;
-            timestampValidBits_ = families[i].timestampValidBits;
-            break;
-        }
-        if (canDraw && graphicsFamily_ == UINT32_MAX) {
-            graphicsFamily_     = i;
-            timestampValidBits_ = families[i].timestampValidBits;
-        }
-        if (canPresent && presentFamily_ == UINT32_MAX) presentFamily_ = i;
-    }
 }
 
 void Device::createLogicalDevice() {
-    deviceExtensions_ = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    deviceExtensions_.clear();
+    if (surface_) deviceExtensions_.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
     // Required by spec whenever the driver advertises it (i.e. MoltenVK).
     if (deviceHasExtension(physicalDevice_, "VK_KHR_portability_subset")) {
         deviceExtensions_.push_back("VK_KHR_portability_subset");
@@ -312,6 +380,7 @@ void Device::createLogicalDevice() {
 
     VkPhysicalDeviceFeatures enabled{};
     enabled.samplerAnisotropy = available.samplerAnisotropy;
+    samplerAnisotropyEnabled_ = available.samplerAnisotropy == VK_TRUE;
     // Needed to give the shadow pass's two colour attachments different blend
     // state: the transmittance cube multiplies, the scatter cube takes MAX.
     // Without it Vulkan requires every attachment's blend state to be identical.
