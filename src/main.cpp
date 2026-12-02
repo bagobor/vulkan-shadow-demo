@@ -57,9 +57,13 @@ void printUsage(const char* program) {
         << "  --dof-debug N             0 final, 1 CoC, 2 near, 3 behind, 4 tiles, 5 focus\n"
         << "  --depth-prepass      add a depth-only subpass before shading\n"
         << "  --stats              report average GPU time per pass on exit\n"
+        << "  --no-culling         draw every object in every pass (frustum culling off)\n"
         << "  --no-vsync           prefer IMMEDIATE present mode\n"
         << "  --validation         force validation layers on\n"
         << "  --no-validation      force validation layers off\n"
+        << "  --gpu-validation     validation plus GPU-assisted checks (slow)\n"
+        << "  --no-sync-validation validation without synchronization checks\n"
+        << "  --strict-validation  validation on; exit 1 if the layer reported any error\n"
         << "  --frames N           render N frames then exit (fixed 60Hz timestep)\n"
         << "  --screenshot FILE    write the final frame as a 24-bit BMP\n"
         << "  -h, --help           show this help\n";
@@ -127,6 +131,7 @@ int main(int argc, char** argv) {
 
     bool dofCycleGiven = false;
     bool shadowLightsGiven = false;
+    bool strictValidation = false;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         std::string       value;
@@ -240,12 +245,22 @@ int main(int argc, char** argv) {
             config.depthPrepass = false;
         } else if (arg == "--stats") {
             config.stats = true;
+        } else if (arg == "--no-culling") {
+            config.frustumCulling = false;
         } else if (arg == "--no-vsync") {
             config.vsync = false;
         } else if (arg == "--validation") {
             config.validation = true;
         } else if (arg == "--no-validation") {
             config.validation = false;
+        } else if (arg == "--gpu-validation") {
+            config.validation    = true;
+            config.gpuValidation = true;
+        } else if (arg == "--no-sync-validation") {
+            config.syncValidation = false;
+        } else if (arg == "--strict-validation") {
+            config.validation = true;
+            strictValidation  = true;
         } else {
             std::cerr << "error: unknown option '" << arg << "'\n\n";
             printUsage(argv[0]);
@@ -361,6 +376,17 @@ int main(int argc, char** argv) {
     try {
         vsd::App app(config);
         app.run();
+        if (strictValidation) {
+            if (!app.validationActive()) {
+                std::cerr << "error: --strict-validation, but the validation layer "
+                             "could not be loaded\n";
+                return 1;
+            }
+            const uint32_t errors = app.validationErrorCount();
+            std::cout << "validation: " << errors << " error" << (errors == 1 ? "" : "s")
+                      << "\n";
+            if (errors > 0) return 1;
+        }
     } catch (const std::exception& error) {
         std::cerr << "error: " << error.what() << "\n";
         return 1;

@@ -158,6 +158,13 @@ the vertices.
 A file can be loaded the same way and adjusted before placing it:
 `auto model = std::make_shared<vsd::Model>(vsd::loadGltfFile(path));`.
 
+Every mesh, from a file, a primitive or the builder, goes through
+[meshoptimizer](https://github.com/zeux/meshoptimizer) as the scene is built:
+identical vertices are merged, unused ones dropped, triangles reordered for the
+post-transform cache and vertices for fetch order. The triangles and their
+winding stay the same, so this changes only how fast they are drawn; index
+counts are unchanged and vertex counts can only fall.
+
 ## Changing things after construction
 
 | Call | Does | Needs |
@@ -362,6 +369,42 @@ against `renderer.overlayRenderPass()`, subpass 0, one sample. That pass belongs
 to the renderer, so an overlay backend is initialised after creating a renderer
 and shut down before destroying it; [`src/app.cpp`](../src/app.cpp)
 (`startUiBackend` / `stopUiBackend`) does this for the demo's panel.
+
+## Culling and validation
+
+```cpp
+config.frustumCulling = true;   // the default
+// ... after a frame:
+const vsd::Renderer::CullStats& cull = renderer.cullStats();
+// cull.cameraDrawn / cameraCulled, cull.shadowDrawn / shadowCulled (instances)
+```
+
+Each frame the renderer tests every instance's bounding sphere against the
+camera frustum and against each shadow-casting light's reach, and draws only
+the runs of instances that pass. The instance buffers are not rewritten: a
+batch of instances becomes several draws over its visible runs. With multiview
+shadows one list serves all six faces of every light (an instance is kept if it
+is inside any light's cube); with a pass per face each face has its own
+frustum. The tests are conservative, so a frame is byte-identical with culling
+on or off. Transparent objects and their coloured shadows are culled the same way. Culling runs
+on the CPU in `updateUniforms`, after this frame's matrices are known, so
+objects moved with `setObjectTransform` are culled where they now are.
+
+Validation is set up by the device:
+
+| `Config` field | Default | Effect |
+| --- | --- | --- |
+| `validation` | `false` | loads `VK_LAYER_KHRONOS_validation` and a debug messenger |
+| `syncValidation` | `true` | adds synchronization validation (missing barriers, hazards) |
+| `gpuValidation` | `false` | adds GPU-assisted validation (out-of-bounds descriptor and buffer use); ignored on Apple, where MoltenVK cannot compile the instrumented shaders |
+
+`device.validationActive()` says whether the layer actually loaded, and
+`device.validationErrorCount()` counts the errors it has reported so far; a test
+can render, then fail on any. `vsd_offscreen --strict-validation` does this for
+both of its drawing modes, and ctest runs it as `offscreen_validation`, skipped
+(exit 77) where the layer cannot be loaded. A device adopted with
+`ExternalDevice` has no messenger of its own: the engine that made the instance
+watches it.
 
 ## Limits
 

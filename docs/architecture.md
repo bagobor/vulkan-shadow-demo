@@ -35,6 +35,8 @@ src/vsd/camera.*      auto-orbit + free-fly camera
 src/vsd/dof_lens.hpp  thin-lens maths and the bokeh tap tables, shared by the
                       app, the renderer and tests/dof_lens_check.cpp
 src/vsd/picking.*     camera ray, mesh AABB reject, Moller-Trumbore raycast
+src/vsd/culling.*     frustum planes, bounding spheres, cube tests and the
+                      runs of visible instances the renderer draws
 src/vsd/renderer.*    render passes, shadow cubemap, pipelines, frame submission;
                       draws an overlay (the demo's ImGui panel) through setOverlay
 src/app.*             the demo: window, input, ImGui panel, light animation,
@@ -55,6 +57,10 @@ tests/shadow_twin_check.cpp
 tests/model_builder_check.cpp
                       CPU checks of ModelBuilder's validation, shared uploads
                       and setObjectTransform (ctest)
+tests/culling_check.cpp
+                      CPU checks that culling is conservative: no sphere
+                      reaching into a camera or shadow-face view is dropped
+                      (ctest)
 tests/properties_check.cpp
                       CPU checks of the property descriptions: lookup by
                       name, values by name, attribute parsing (ctest)

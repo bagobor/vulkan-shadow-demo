@@ -2,6 +2,7 @@
 
 #include "camera.hpp"
 #include "config.hpp"
+#include "culling.hpp"
 #include "device.hpp"
 #include "frame_types.hpp"
 #include "scene.hpp"
@@ -218,6 +219,18 @@ public:
     };
     const TextureStats& textureStats() const { return textureStats_; }
 
+    // What frustum culling left for the last frame, in instances. Shadow counts
+    // add up every cube face drawn as its own pass; with multiview the faces
+    // share one pass, so an instance counts once if any shadow light reaches it.
+    // Transparent objects are included; the light marker is not.
+    struct CullStats {
+        uint32_t cameraDrawn  = 0;
+        uint32_t cameraCulled = 0;
+        uint32_t shadowDrawn  = 0;
+        uint32_t shadowCulled = 0;
+    };
+    const CullStats& cullStats() const { return cullStats_; }
+
 private:
     // Both public constructors land here; `swapchain` is null without one.
     Renderer(const Device& device, Swapchain* swapchain, const RenderTarget& target,
@@ -378,7 +391,8 @@ private:
     // The two layouts define set 0 differently, so a bind made with one
     // invalidates the other's set 0, and the very next shadow draw would have
     // nothing valid bound at binding 0.
-    void recordOpaque(VkCommandBuffer cmd, bool textured);
+    // `draws` is one of the culled lists below, built from scene_.opaqueBatches.
+    void recordOpaque(VkCommandBuffer cmd, bool textured, const std::vector<DrawBatch>& draws);
     // Which instance buffer the recording functions should bind this frame.
     // recordOpaque and recordShadowTransmittance are called from several places
     // and do not carry the frame, so the choice is set once per frame instead
@@ -389,7 +403,21 @@ private:
     // One draw per object, in the back-to-front order computed this frame.
     void recordTransparent(VkCommandBuffer cmd, FrameResources& frame);
     // Transparent casters, accumulating into the shadow cube's GBA channels.
-    void recordShadowTransmittance(VkCommandBuffer cmd);
+    void recordShadowTransmittance(VkCommandBuffer cmd, const std::vector<DrawBatch>& draws);
+    // Frustum culling, once per frame after the instances are published: fills
+    // the draw lists the passes record from. With Config::frustumCulling off
+    // they hold every instance, in the same batches.
+    void cullFrame(const FrameContext& frameContext, const ShadowUniforms& shadow);
+    std::vector<DrawBatch>              cameraOpaqueDraws_;
+    // One list per shadow pass: every view without multiview, one with it.
+    std::vector<std::vector<DrawBatch>> shadowOpaqueDraws_;
+    std::vector<std::vector<DrawBatch>> shadowTransmittanceDraws_;
+    // Indexed by transparent draw slot, as transparentOrder_ is.
+    std::vector<uint8_t>                transparentSlotVisible_;
+    std::vector<Sphere>                 opaqueSpheres_;
+    std::vector<Sphere>                 shadowCasterSpheres_;
+    std::vector<uint8_t>                visibleScratch_;
+    CullStats                           cullStats_;
     // Builds the mip chains the softened lookup samples. Only when frosting is
     // active; a sharp shadow never reads above level 0.
     void generateShadowMips(VkCommandBuffer cmd, FrameResources& frame);

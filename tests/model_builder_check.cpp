@@ -9,6 +9,8 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <algorithm>
+#include <array>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
@@ -158,9 +160,77 @@ void checkSharingAndMoving() {
 
 }  // namespace
 
+// The scene optimises every mesh it appends (meshoptimizer): duplicates are
+// merged and unused vertices dropped, and the triangles come back reordered
+// but each one whole, with its winding.
+void checkMeshOptimisation() {
+    // A 6x6 grid of quads, every triangle with its own three vertices, plus
+    // one vertex nothing uses.
+    constexpr int            kQuads = 6;
+    std::vector<vsd::Vertex> vertices;
+    std::vector<uint32_t>    indices;
+    auto corner = [](int x, int z) {
+        return vsd::Vertex{{static_cast<float>(x), 0.0f, static_cast<float>(-z)},
+                           {0.0f, 1.0f, 0.0f},
+                           {static_cast<float>(x) / kQuads, static_cast<float>(z) / kQuads,
+                            0.0f, 0.0f}};
+    };
+    for (int z = 0; z < kQuads; ++z) {
+        for (int x = 0; x < kQuads; ++x) {
+            for (const auto [cx, cz] : {std::pair{x, z}, {x + 1, z}, {x + 1, z + 1},
+                                        {x, z}, {x + 1, z + 1}, {x, z + 1}}) {
+                indices.push_back(static_cast<uint32_t>(vertices.size()));
+                vertices.push_back(corner(cx, cz));
+            }
+        }
+    }
+    vertices.push_back(corner(100, 100));
+
+    vsd::ModelBuilder builder;
+    builder.addPart(vertices, indices, vsd::Material{}, 0, "grid");
+    std::vector<vsd::SceneObject> objects(1);
+    objects[0].mesh = builder.build();
+    const vsd::SceneData scene = vsd::buildScene("grid", objects);
+
+    const vsd::PrimitiveRange& range = scene.meshes.back();
+    const size_t stored = scene.vertices.size() - static_cast<size_t>(range.vertexOffset);
+    check(stored == (kQuads + 1) * (kQuads + 1),
+          "shared corners are merged and the unused vertex is dropped");
+    check(range.indexCount == indices.size(), "no triangle is added or lost");
+
+    // Every triangle as its three positions, rotated to start at the smallest,
+    // so a reordered triangle compares equal and a flipped one does not.
+    using Triangle = std::array<std::array<float, 3>, 3>;
+    auto canonical = [](Triangle t) {
+        const auto first = std::min_element(t.begin(), t.end()) - t.begin();
+        std::rotate(t.begin(), t.begin() + first, t.end());
+        return t;
+    };
+    auto position = [](const vsd::Vertex& v) {
+        return std::array<float, 3>{v.position.x, v.position.y, v.position.z};
+    };
+    std::vector<Triangle> before, after;
+    for (size_t i = 0; i < indices.size(); i += 3) {
+        before.push_back(canonical({position(vertices[indices[i]]),
+                                    position(vertices[indices[i + 1]]),
+                                    position(vertices[indices[i + 2]])}));
+    }
+    for (uint32_t i = 0; i < range.indexCount; i += 3) {
+        auto at = [&](uint32_t k) {
+            return scene.vertices[static_cast<size_t>(range.vertexOffset) +
+                                  scene.indices[range.firstIndex + i + k]];
+        };
+        after.push_back(canonical({position(at(0)), position(at(1)), position(at(2))}));
+    }
+    std::sort(before.begin(), before.end());
+    std::sort(after.begin(), after.end());
+    check(before == after, "the same triangles with the same winding");
+}
+
 int main() {
     checkValidation();
     checkSharingAndMoving();
+    checkMeshOptimisation();
     if (failures == 0) std::printf("model_builder_check: all checks passed\n");
     return failures == 0 ? 0 : 1;
 }

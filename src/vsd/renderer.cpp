@@ -2809,6 +2809,10 @@ void Renderer::updateUniforms(FrameResources& frame, const FrameContext& frameCo
     // whenever it was set, and clearing an already-clear flag is a no-op.
     frame.instancesDirty = false;
 
+    // After publishFrameInstances, which leaves this frame's matrices in the
+    // scene's own instance arrays.
+    cullFrame(frameContext, shadowUniforms);
+
     // One little emissive cube sitting on each light, so a moving light is
     // visible rather than merely inferred from its shadows.
     std::array<InstanceData, kMaxLights> markers{};
@@ -2865,6 +2869,102 @@ void Renderer::updateDofUniforms(FrameResources& frame, const FrameContext& fram
     std::memcpy(frame.dofUniforms.mapped, &block, sizeof(block));
 }
 
+void Renderer::cullFrame(const FrameContext& frameContext, const ShadowUniforms& shadow) {
+    const bool   cull         = config_.frustumCulling;
+    const size_t opaqueCount  = scene_.opaqueInstances.size();
+    const size_t casterCount  = scene_.transparentShadowInstances.size();
+    const size_t slotCount    = transparentOrder_.size();
+    cullStats_ = {};
+
+    // World spheres, once per frame for every pass to share. Batches carry the
+    // mesh, so walking them gives every instance its bounds.
+    if (cull) {
+        opaqueSpheres_.resize(opaqueCount);
+        for (const DrawBatch& batch : scene_.opaqueBatches) {
+            const MeshBounds& bounds = scene_.meshBounds[batch.mesh];
+            for (uint32_t i = batch.firstInstance; i < batch.firstInstance + batch.instanceCount; ++i) {
+                opaqueSpheres_[i] = boundingSphere(bounds, scene_.opaqueInstances[i].model);
+            }
+        }
+        shadowCasterSpheres_.resize(casterCount);
+        for (const DrawBatch& batch : scene_.transparentShadowBatches) {
+            const MeshBounds& bounds = scene_.meshBounds[batch.mesh];
+            for (uint32_t i = batch.firstInstance; i < batch.firstInstance + batch.instanceCount; ++i) {
+                shadowCasterSpheres_[i] =
+                    boundingSphere(bounds, scene_.transparentShadowInstances[i].model);
+            }
+        }
+    }
+
+    // Marks what `test` keeps of `spheres`, then turns it into runs of `batches`.
+    auto cullList = [&](const std::vector<DrawBatch>& batches, const std::vector<Sphere>& spheres,
+                        size_t count, auto&& test, std::vector<DrawBatch>& out) {
+        out.clear();
+        visibleScratch_.assign(count, 1);
+        if (cull) {
+            for (size_t i = 0; i < count; ++i) visibleScratch_[i] = test(spheres[i]) ? 1 : 0;
+        }
+        return appendVisibleRuns(batches, visibleScratch_, out);
+    };
+
+    // The camera.
+    const Frustum camera = frustumFromViewProj(frameContext.proj * frameContext.view);
+    auto inCamera = [&](const Sphere& sphere) { return intersects(camera, sphere); };
+    cullStats_.cameraDrawn =
+        cullList(scene_.opaqueBatches, opaqueSpheres_, opaqueCount, inCamera, cameraOpaqueDraws_);
+    cullStats_.cameraCulled = static_cast<uint32_t>(opaqueCount) - cullStats_.cameraDrawn;
+    transparentSlotVisible_.assign(slotCount, 1);
+    for (size_t slot = 0; cull && slot < slotCount; ++slot) {
+        const TransparentInstance& instance = scene_.transparentInstances[transparentOrder_[slot]];
+        transparentSlotVisible_[slot] =
+            inCamera(boundingSphere(scene_.meshBounds[instance.mesh], instance.data.model)) ? 1 : 0;
+        if (transparentSlotVisible_[slot]) ++cullStats_.cameraDrawn;
+        else ++cullStats_.cameraCulled;
+    }
+    if (!cull) cullStats_.cameraDrawn += static_cast<uint32_t>(slotCount);
+
+    // The shadow passes. A point light's six faces together cover the cube
+    // reaching shadowFar along each axis, so that is the first test; a face of
+    // its own then needs its frustum too.
+    const uint32_t lists = useMultiview_ ? 1u : shadowViewCount_;
+    shadowOpaqueDraws_.resize(lists);
+    shadowTransmittanceDraws_.resize(lists);
+    for (auto& list : shadowOpaqueDraws_) list.clear();
+    for (auto& list : shadowTransmittanceDraws_) list.clear();
+    const uint32_t lightCount = config_.shadowLightCount;
+    auto inLightCube = [&](uint32_t light, const Sphere& sphere) {
+        return intersectsCube(frameContext.lights[light].position, config_.shadowFar, sphere);
+    };
+    auto addShadowList = [&](uint32_t list, auto&& test) {
+        const uint32_t opaque = cullList(scene_.opaqueBatches, opaqueSpheres_, opaqueCount, test,
+                                         shadowOpaqueDraws_[list]);
+        const uint32_t casters =
+            cullList(scene_.transparentShadowBatches, shadowCasterSpheres_, casterCount, test,
+                     shadowTransmittanceDraws_[list]);
+        cullStats_.shadowDrawn += opaque + casters;
+        cullStats_.shadowCulled += static_cast<uint32_t>(opaqueCount + casterCount) - opaque - casters;
+    };
+    if (lightCount == 0) return;
+    if (useMultiview_) {
+        addShadowList(0, [&](const Sphere& sphere) {
+            for (uint32_t light = 0; light < lightCount; ++light) {
+                if (inLightCube(light, sphere)) return true;
+            }
+            return false;
+        });
+    } else {
+        for (uint32_t light = 0; light < lightCount; ++light) {
+            for (uint32_t face = 0; face < kCubeFaceCount; ++face) {
+                const uint32_t view    = light * kCubeFaceCount + face;
+                const Frustum  frustum = frustumFromViewProj(shadow.faceViewProj[view]);
+                addShadowList(view, [&](const Sphere& sphere) {
+                    return inLightCube(light, sphere) && intersects(frustum, sphere);
+                });
+            }
+        }
+    }
+}
+
 void Renderer::recordShadowPass(VkCommandBuffer cmd, FrameResources& frame,
                                 const FrameContext& frameContext) {
     const float size = static_cast<float>(config_.shadowSize);
@@ -2908,10 +3008,11 @@ void Renderer::recordShadowPass(VkCommandBuffer cmd, FrameResources& frame,
         if (config_.shadowLightCount > 0) {
             vkCmdBindIndexBuffer(cmd, indexBuffer_.handle, 0, VK_INDEX_TYPE_UINT32);
             // The light marker is excluded - it surrounds the light itself.
-            recordOpaque(cmd, false);
+            const size_t list = useMultiview_ ? 0 : viewIndex;
+            recordOpaque(cmd, false, shadowOpaqueDraws_[list]);
             // Then transparent casters, which need the opaque distance and depth
             // to already be there.
-            recordShadowTransmittance(cmd);
+            recordShadowTransmittance(cmd, shadowTransmittanceDraws_[list]);
         }
 
         vkCmdEndRenderPass(cmd);
@@ -2931,8 +3032,9 @@ void Renderer::recordShadowPass(VkCommandBuffer cmd, FrameResources& frame,
     generateShadowMips(cmd, frame);
 }
 
-void Renderer::recordOpaque(VkCommandBuffer cmd, bool textured) {
-    if (scene_.opaqueBatches.empty()) return;
+void Renderer::recordOpaque(VkCommandBuffer cmd, bool textured,
+                            const std::vector<DrawBatch>& draws) {
+    if (draws.empty()) return;
 
     // The per-frame copy when the scene animates, the shared static one when it
     // does not - so a still scene keeps its single device-local upload.
@@ -2951,8 +3053,9 @@ void Renderer::recordOpaque(VkCommandBuffer cmd, bool textured) {
     // The shadow pass walks
     // the same batches without binding anything: it draws a few more times than
     // its own geometry needs, which costs it nothing worth a second array.
+    // Culling splits a batch into its visible runs, which keep its key.
     uint32_t bound = UINT32_MAX;
-    for (const DrawBatch& batch : scene_.opaqueBatches) {
+    for (const DrawBatch& batch : draws) {
         if (textured && batch.textureSet != bound) {
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, scenePipelineLayout_,
                                     1, 1, &materialSets_[batch.textureSet], 0, nullptr);
@@ -3000,6 +3103,7 @@ void Renderer::recordTransparent(VkCommandBuffer cmd, FrameResources& frame) {
     VkPipeline bound          = VK_NULL_HANDLE;
     uint32_t   boundTextureSet = UINT32_MAX;
     for (uint32_t slot = 0; slot < transparentOrder_.size(); ++slot) {
+        if (!transparentSlotVisible_[slot]) continue;
         const TransparentInstance& instance =
             scene_.transparentInstances[transparentOrder_[slot]];
 
@@ -3023,8 +3127,9 @@ void Renderer::recordTransparent(VkCommandBuffer cmd, FrameResources& frame) {
     }
 }
 
-void Renderer::recordShadowTransmittance(VkCommandBuffer cmd) {
-    if (!shadowTransmittancePipeline_ || scene_.transparentShadowBatches.empty()) return;
+void Renderer::recordShadowTransmittance(VkCommandBuffer cmd,
+                                          const std::vector<DrawBatch>& draws) {
+    if (!shadowTransmittancePipeline_ || draws.empty()) return;
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowTransmittancePipeline_);
 
@@ -3037,7 +3142,7 @@ void Renderer::recordShadowTransmittance(VkCommandBuffer cmd) {
     const VkDeviceSize offsets[]       = {0, 0};
     vkCmdBindVertexBuffers(cmd, 0, 2, vertexBuffers, offsets);
 
-    for (const DrawBatch& batch : scene_.transparentShadowBatches) {
+    for (const DrawBatch& batch : draws) {
         const PrimitiveRange& range = scene_.meshes[batch.mesh];
         vkCmdDrawIndexed(cmd, range.indexCount, batch.instanceCount, range.firstIndex,
                          range.vertexOffset, batch.firstInstance);
@@ -3220,7 +3325,7 @@ void Renderer::recordScenePass(VkCommandBuffer cmd, FrameResources& frame,
         // Subpass 0: lay down opaque depth only, no shading. Transparent
         // surfaces are excluded - they must not occlude what is behind them.
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, depthPipeline_);
-        recordOpaque(cmd, true);
+        recordOpaque(cmd, true, cameraOpaqueDraws_);
         recordLightMarker(cmd, frame);
         vkCmdNextSubpass(cmd, VK_SUBPASS_CONTENTS_INLINE);
     }
@@ -3228,7 +3333,7 @@ void Renderer::recordScenePass(VkCommandBuffer cmd, FrameResources& frame,
     // Shading subpass: opaque first, so the depth buffer is complete before any
     // blending happens.
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, scenePipeline_);
-    recordOpaque(cmd, true);
+    recordOpaque(cmd, true, cameraOpaqueDraws_);
     recordLightMarker(cmd, frame);
 
     // Then transparent surfaces, blended back to front with depth writes off -

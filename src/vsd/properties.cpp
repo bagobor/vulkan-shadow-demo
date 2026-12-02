@@ -113,6 +113,9 @@ void registerConfig() {
         .prop("depthPrepass", &Config::depthPrepass,
               "label=Depth prepass;fixed=1;"
               "help=Usually faster on desktop GPUs and slower on tile-based ones.")
+        .prop("frustumCulling", &Config::frustumCulling,
+              "label=Frustum culling;fixed=1;"
+              "help=Skip objects outside the camera or the shadow face being drawn.")
         .prop("transparentShadows", &Config::transparentShadows,
               "label=Coloured transparent shadows;fixed=1")
         .prop("shadowSoftening", &Config::shadowSoftening,
@@ -121,6 +124,14 @@ void registerConfig() {
               "label=Blur through frosted glass;fixed=1")
         .prop("hdrOutput", &Config::hdrOutput, "label=HDR output;fixed=1")
         .prop("vsync", &Config::vsync, "label=Vsync;fixed=1")
+        .prop("validation", &Config::validation,
+              "label=Validation layer;fixed=1;help=Load VK_LAYER_KHRONOS_validation if installed.")
+        .prop("syncValidation", &Config::syncValidation,
+              "label=Synchronization validation;fixed=1;"
+              "help=With the layer: also check barriers and dependencies.")
+        .prop("gpuValidation", &Config::gpuValidation,
+              "label=GPU-assisted validation;fixed=1;"
+              "help=With the layer: instrument shaders to catch out-of-bounds access. Slow.")
         .prop("dynamicObjects", &Config::dynamicObjects,
               "label=Movable objects;fixed=1;"
               "help=Keeps per-frame instance copies so Renderer::setObjectTransform works.")

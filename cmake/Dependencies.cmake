@@ -81,6 +81,18 @@ FetchContent_Declare(props
 FetchContent_MakeAvailable(props)
 endif()
 
+# meshoptimizer reorders every mesh for the GPU's vertex cache and fetch when
+# the scene is built (src/vsd/scene.cpp). Pinned to the v1.3 release commit.
+if(NOT TARGET meshoptimizer)
+set(MESHOPT_BUILD_DEMO OFF CACHE BOOL "" FORCE)
+set(MESHOPT_BUILD_GLTFPACK OFF CACHE BOOL "" FORCE)
+set(MESHOPT_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(meshoptimizer
+    GIT_REPOSITORY https://github.com/zeux/meshoptimizer.git
+    GIT_TAG 9e1f07b159d3cb777f1c67ed31fc11fd117986f4)
+FetchContent_MakeAvailable(meshoptimizer)
+endif()
+
 # Dear ImGui, for the in-window controls. It ships no build system of its own,
 # so each build compiles the sources and the backends it needs itself.
 # Only the demo's panel uses it. Callers that need it leave VSD_FETCH_IMGUI

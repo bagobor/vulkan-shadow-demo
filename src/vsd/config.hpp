@@ -59,6 +59,10 @@ struct Config {
     // GPUs, so it is one flag away.
     bool     depthPrepass   = false;  // depth-only subpass before shading
     bool     stats          = false;  // report per-pass GPU time on exit
+    // Skip instances whose bounding sphere misses the camera, or the shadow
+    // face being drawn. Conservative, so the image is the same either way;
+    // off is for measuring what it saves.
+    bool     frustumCulling = true;
     // Benchmarking only: record the shadow passes, then the scene pass, this
     // many times per presented frame. The window system paces presentation
     // whatever the present mode, so a light frame leaves the GPU idle and its
@@ -114,6 +118,16 @@ struct Config {
     uint32_t msaaSamples = 4;      // 1, 2, 4 or 8 (clamped to what the GPU supports)
     bool     vsync       = true;
     bool     validation  = false;  // -DDEMO_DEBUG flips the default in main()
+    // What the Khronos layer checks beyond the core rules, when `validation`
+    // is on. Synchronization validation finds missing dependencies between
+    // passes and frames in flight, which the core checks say nothing about.
+    // GPU-assisted validation instruments the shaders to catch out-of-bounds
+    // descriptor and buffer access; it is much slower, so off by default, and
+    // ignored on Apple platforms, where MoltenVK cannot compile the
+    // instrumented shaders.
+    // Device::validationErrorCount() counts what either one reports.
+    bool     syncValidation = true;
+    bool     gpuValidation  = false;
 
     // Library use. Where the compiled shaders (demo.spv, demo_single.spv and
     // their .techniques manifests) live; empty searches $VSD_SHADER_DIR, then

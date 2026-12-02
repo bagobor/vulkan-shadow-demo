@@ -1,7 +1,6 @@
 #include "device.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cstring>
 #include <iostream>
 #include <set>
@@ -44,7 +43,10 @@ VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
     VkDebugUtilsMessageSeverityFlagBitsEXT severity,
     VkDebugUtilsMessageTypeFlagsEXT /*types*/,
     const VkDebugUtilsMessengerCallbackDataEXT* data,
-    void* /*userData*/) {
+    void* userData) {
+    if (severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT && userData) {
+        ++*static_cast<std::atomic<uint32_t>*>(userData);
+    }
     if (severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) {
         std::cerr << "[validation] " << data->pMessage << "\n";
     }
@@ -232,17 +234,33 @@ void Device::createInstance(const Config& config,
                             VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
                             VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
     debugInfo.pfnUserCallback = debugCallback;
+    debugInfo.pUserData       = &validationErrors_;
 
-    // Synchronization validation is OFF unless asked for, and it is the half
-    // that catches missing memory dependencies between frames in flight - the
-    // core layer says nothing about them. Turning it on with --validation is
-    // the difference between a clean sweep and a meaningful one.
-    const std::array<VkValidationFeatureEnableEXT, 1> syncValidation{
-        VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT};
+    // The layer's own default leaves synchronization validation OFF, and it is
+    // the half that catches missing memory dependencies between frames in
+    // flight - the core layer says nothing about them. Config::syncValidation
+    // turns it on with the layer; GPU-assisted validation is the slow extra.
+    std::vector<VkValidationFeatureEnableEXT> enables;
+    if (config.syncValidation) {
+        enables.push_back(VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT);
+    }
+#ifdef __APPLE__
+    // MoltenVK turns SPIR-V into Metal shaders, and it cannot translate the
+    // layer's instrumented shaders: every pipeline would fail to build.
+    if (config.gpuValidation && validationEnabled_) {
+        std::cerr << "warning: GPU-assisted validation does not work through MoltenVK - "
+                     "continuing without it\n";
+    }
+#else
+    if (config.gpuValidation) {
+        enables.push_back(VK_VALIDATION_FEATURE_ENABLE_GPU_ASSISTED_EXT);
+        // Leaves the layer a descriptor set slot of its own for the checks.
+        enables.push_back(VK_VALIDATION_FEATURE_ENABLE_GPU_ASSISTED_RESERVE_BINDING_SLOT_EXT);
+    }
+#endif
     VkValidationFeaturesEXT validationFeatures{VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT};
-    validationFeatures.enabledValidationFeatureCount =
-        static_cast<uint32_t>(syncValidation.size());
-    validationFeatures.pEnabledValidationFeatures = syncValidation.data();
+    validationFeatures.enabledValidationFeatureCount = static_cast<uint32_t>(enables.size());
+    validationFeatures.pEnabledValidationFeatures    = enables.data();
 
     VkInstanceCreateInfo createInfo{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     createInfo.flags                   = flags;
@@ -280,6 +298,7 @@ void Device::createDebugMessenger() {
                        VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
                        VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
     info.pfnUserCallback = debugCallback;
+    info.pUserData       = &validationErrors_;
     VK_CHECK(create(instance_, &info, nullptr, &debugMessenger_));
 }
 

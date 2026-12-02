@@ -179,6 +179,7 @@ add_library(vsd_render STATIC
     src/vsd/camera.cpp
     src/vsd/picking.cpp
     src/vsd/properties.cpp
+    src/vsd/culling.cpp
     src/vsd/renderer.cpp)
 add_library(vsd::render ALIAS vsd_render)
 add_dependencies(vsd_render vsd_shaders)
@@ -190,7 +191,7 @@ target_compile_features(vsd_render PUBLIC cxx_std_20)
 set_target_properties(vsd_render PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
 target_link_libraries(vsd_render
     PUBLIC  Vulkan::Vulkan glm::glm props::props
-    PRIVATE nlohmann_json::nlohmann_json cgltf stb_image)
+    PRIVATE nlohmann_json::nlohmann_json cgltf stb_image meshoptimizer)
 # The build-tree shader directory is the fallback when Config::shaderDir and
 # $VSD_SHADER_DIR are both empty, which is what makes a plain add_subdirectory
 # work with no setup.
@@ -277,6 +278,14 @@ target_link_libraries(properties_check PRIVATE vsd::render)
 vsd_warnings(properties_check)
 add_test(NAME properties COMMAND properties_check)
 
+# CPU checks of frustum culling: a sphere that reaches any point a camera or a
+# shadow face can see is never culled, bounding spheres hold their boxes under
+# scale and shear, and a batch splits into the right runs of visible instances.
+add_executable(culling_check tests/culling_check.cpp)
+target_link_libraries(culling_check PRIVATE vsd::render)
+vsd_warnings(culling_check)
+add_test(NAME culling COMMAND culling_check)
+
 # CPU checks of the material-variant switch. buildScene() and
 # applySceneVariant() are pure CPU, which is what makes them testable at all.
 add_executable(variant_check tests/variant_check.cpp)
@@ -314,5 +323,20 @@ set_tests_properties(shadow_twins PROPERTIES SKIP_RETURN_CODE 77)
 if(VSD_BUILD_EXAMPLES)
     add_test(NAME offscreen COMMAND vsd_offscreen)
     set_tests_properties(offscreen PROPERTIES SKIP_RETURN_CODE 77)
+    # The same frames under the Khronos validation layer with synchronization
+    # validation, failing on any error it reports. Skipped (77) when the layer
+    # cannot be loaded. On macOS the loader finds the layer's manifest but the
+    # library only through DYLD_LIBRARY_PATH, so the test is given its folder.
+    add_test(NAME offscreen_validation COMMAND vsd_offscreen --strict-validation)
+    set_tests_properties(offscreen_validation PROPERTIES SKIP_RETURN_CODE 77)
+    if(APPLE)
+        find_library(VSD_VALIDATION_LAYER_LIBRARY VkLayer_khronos_validation)
+        if(VSD_VALIDATION_LAYER_LIBRARY)
+            get_filename_component(VSD_VALIDATION_LAYER_DIR
+                                   "${VSD_VALIDATION_LAYER_LIBRARY}" DIRECTORY)
+            set_tests_properties(offscreen_validation PROPERTIES
+                ENVIRONMENT "DYLD_LIBRARY_PATH=${VSD_VALIDATION_LAYER_DIR}")
+        endif()
+    endif()
 endif()
 endif()

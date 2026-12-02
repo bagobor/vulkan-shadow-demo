@@ -16,6 +16,8 @@
 //     vsd_offscreen                      # the check ctest runs
 //     vsd_offscreen --out frame.bmp      # also write the frame out
 //     vsd_offscreen --validation         # with the Khronos validation layer
+//     vsd_offscreen --strict-validation  # ...and fail on any error it reports
+//                                        # (77 when the layer cannot be loaded)
 #include <vsd/camera.hpp>
 #include <vsd/device.hpp>
 #include <vsd/renderer.hpp>
@@ -25,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -181,6 +184,9 @@ struct Frames {
     std::vector<uint8_t> small;  // after setTargetExtent
     VkExtent2D           smallExtent{};
     std::string          deviceName;
+    // What the validation layer reported through vsd::Device's own messenger.
+    bool                 validationActive = false;
+    uint32_t             validationErrors = 0;
 };
 
 Frames renderImageMode(bool validation) {
@@ -221,6 +227,8 @@ Frames renderImageMode(bool validation) {
     }
     device.destroyBuffer(readback);
     destroyImage(device, image);
+    out.validationActive = device.validationActive();
+    out.validationErrors = device.validationErrorCount();
     return out;
 }
 
@@ -255,8 +263,32 @@ bool hasDeviceExtension(VkPhysicalDevice gpu, const char* name) {
     });
 }
 
+// Errors the layer reported on the engine's own instance. The adopted
+// vsd::Device has no messenger: an engine's instance is the engine's to watch.
+std::atomic<uint32_t> engineValidationErrors{0};
+
+VKAPI_ATTR VkBool32 VKAPI_CALL engineDebugCallback(
+    VkDebugUtilsMessageSeverityFlagBitsEXT severity, VkDebugUtilsMessageTypeFlagsEXT,
+    const VkDebugUtilsMessengerCallbackDataEXT* data, void*) {
+    if (severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) ++engineValidationErrors;
+    std::cerr << "[engine validation] " << data->pMessage << "\n";
+    return VK_FALSE;
+}
+
+VkDebugUtilsMessengerCreateInfoEXT engineMessengerInfo() {
+    VkDebugUtilsMessengerCreateInfoEXT info{
+        VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
+    info.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
+                           VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+    info.messageType     = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
+                           VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT;
+    info.pfnUserCallback = engineDebugCallback;
+    return info;
+}
+
 // A Vulkan 1.1 instance that also finds portability drivers (MoltenVK).
-// Returns VK_NULL_HANDLE when there is no Vulkan at all.
+// Returns VK_NULL_HANDLE when there is no Vulkan at all, or when validation
+// was asked for and the layer could not be loaded.
 VkInstance createInstance(bool validation) {
     std::vector<const char*> extensions;
     VkInstanceCreateFlags    flags = 0;
@@ -267,6 +299,7 @@ VkInstance createInstance(bool validation) {
     }
     const char* layer = "VK_LAYER_KHRONOS_validation";
     const bool  withLayer = validation && hasLayer(layer);
+    if (withLayer) extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
 
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName = "vsd offscreen engine";
@@ -285,7 +318,10 @@ VkInstance createInstance(bool validation) {
     VkValidationFeaturesEXT features{VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT};
     features.enabledValidationFeatureCount = 1;
     features.pEnabledValidationFeatures    = &sync;
-    if (withLayer) info.pNext = &features;
+    // The messenger in the chain also hears vkCreateInstance itself.
+    VkDebugUtilsMessengerCreateInfoEXT messenger = engineMessengerInfo();
+    messenger.pNext = &features;
+    if (withLayer) info.pNext = &messenger;
     VkInstance instance = VK_NULL_HANDLE;
     if (vkCreateInstance(&info, nullptr, &instance) != VK_SUCCESS) return VK_NULL_HANDLE;
     return instance;
@@ -324,6 +360,7 @@ struct Engine {
     VkPhysicalDeviceFeatures enabled{};
     bool             multiview = false;
 
+    VkDebugUtilsMessengerEXT       messenger = VK_NULL_HANDLE;
     VkCommandPool                  pool = VK_NULL_HANDLE;
     std::array<VkCommandBuffer, 2> commandBuffers{};
     std::array<VkFence, 2>         fences{};
@@ -331,6 +368,12 @@ struct Engine {
     explicit Engine(bool validation) {
         instance = createInstance(validation);
         if (!instance) throw std::runtime_error("engine: vkCreateInstance failed");
+        if (validation) {
+            auto create = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
+                vkGetInstanceProcAddr(instance, "vkCreateDebugUtilsMessengerEXT"));
+            const VkDebugUtilsMessengerCreateInfoEXT messengerInfo = engineMessengerInfo();
+            if (create) VK_CHECK(create(instance, &messengerInfo, nullptr, &messenger));
+        }
         uint32_t count = 0;
         vkEnumeratePhysicalDevices(instance, &count, nullptr);
         std::vector<VkPhysicalDevice> gpus(count);
@@ -409,6 +452,11 @@ struct Engine {
             for (VkFence fence : fences) vkDestroyFence(device, fence, nullptr);
             vkDestroyCommandPool(device, pool, nullptr);
             vkDestroyDevice(device, nullptr);
+        }
+        if (messenger) {
+            auto destroy = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(
+                vkGetInstanceProcAddr(instance, "vkDestroyDebugUtilsMessengerEXT"));
+            if (destroy) destroy(instance, messenger, nullptr);
         }
         if (instance) vkDestroyInstance(instance, nullptr);
     }
@@ -520,13 +568,16 @@ bool writeBmp(const std::string& path, const std::vector<uint8_t>& rgba, VkExten
 
 int main(int argc, char** argv) {
     bool        validation = false;
+    bool        strict     = false;
     std::string outPath;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--validation") validation = true;
+        else if (arg == "--strict-validation") validation = strict = true;
         else if (arg == "--out" && i + 1 < argc) outPath = argv[++i];
         else {
-            std::cerr << "usage: " << argv[0] << " [--out frame.bmp] [--validation]\n";
+            std::cerr << "usage: " << argv[0]
+                      << " [--out frame.bmp] [--validation | --strict-validation]\n";
             return 2;
         }
     }
@@ -534,6 +585,17 @@ int main(int argc, char** argv) {
     if (!haveGraphicsDevice()) {
         std::cout << "no Vulkan device with a graphics queue: skipped\n";
         return kSkip;
+    }
+    if (strict) {
+        // Listed is not loadable: on macOS the layer's library is found only
+        // through DYLD_LIBRARY_PATH, so try it before promising a checked run.
+        VkInstance probe = hasLayer("VK_LAYER_KHRONOS_validation") ? createInstance(true)
+                                                                   : VK_NULL_HANDLE;
+        if (!probe) {
+            std::cout << "the validation layer cannot be loaded: skipped\n";
+            return kSkip;
+        }
+        vkDestroyInstance(probe, nullptr);
     }
 
     try {
@@ -575,6 +637,20 @@ int main(int argc, char** argv) {
         if (smallColours < 256) {
             std::cerr << "FAIL: the frame after setTargetExtent() is near-blank\n";
             ++failures;
+        }
+        if (strict) {
+            if (!image.validationActive) {
+                std::cerr << "FAIL: vsd::Device did not load the validation layer\n";
+                ++failures;
+            }
+            const uint32_t errors = image.validationErrors + engineValidationErrors.load();
+            std::cout << "validation:    " << errors << " error" << (errors == 1 ? "" : "s")
+                      << " (synchronization checks on)\n";
+            if (errors > 0) {
+                std::cerr << "FAIL: the validation layer reported " << errors << " error"
+                          << (errors == 1 ? "" : "s") << "\n";
+                ++failures;
+            }
         }
         return failures == 0 ? 0 : 1;
     } catch (const std::exception& error) {

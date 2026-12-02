@@ -2,6 +2,8 @@
 
 #include "gltf_loader.hpp"
 
+#include <meshoptimizer.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -372,8 +374,28 @@ SceneData buildScene(std::string name, const std::vector<SceneObject>& objects) 
     // Also the only moment the geometry is grouped by mesh, so the object-space
     // bounds the picker rejects against are accumulated here rather than
     // recovered later from the concatenated buffers.
-    auto appendMesh = [&scene](const std::vector<Vertex>& vertices,
-                               const std::vector<uint32_t>& indices) {
+    //
+    // Each mesh is optimised on the way in, the way meshoptimizer recommends:
+    // identical vertices merged (and unreferenced ones dropped), triangles
+    // reordered for the post-transform vertex cache, then vertices reordered
+    // into the order the triangles first use them, for fetch locality. The
+    // triangles and their winding are unchanged, only their order.
+    auto appendMesh = [&scene](const std::vector<Vertex>& sourceVertices,
+                               const std::vector<uint32_t>& sourceIndices) {
+        std::vector<uint32_t> remap(sourceVertices.size());
+        const size_t unique = meshopt_generateVertexRemap(
+            remap.data(), sourceIndices.data(), sourceIndices.size(), sourceVertices.data(),
+            sourceVertices.size(), sizeof(Vertex));
+        std::vector<Vertex>   vertices(unique);
+        std::vector<uint32_t> indices(sourceIndices.size());
+        meshopt_remapIndexBuffer(indices.data(), sourceIndices.data(), sourceIndices.size(),
+                                 remap.data());
+        meshopt_remapVertexBuffer(vertices.data(), sourceVertices.data(), sourceVertices.size(),
+                                  sizeof(Vertex), remap.data());
+        meshopt_optimizeVertexCache(indices.data(), indices.data(), indices.size(), unique);
+        meshopt_optimizeVertexFetch(vertices.data(), indices.data(), indices.size(),
+                                    vertices.data(), unique, sizeof(Vertex));
+
         PrimitiveRange range;
         range.vertexOffset = static_cast<int32_t>(scene.vertices.size());
         range.firstIndex   = static_cast<uint32_t>(scene.indices.size());

@@ -3,6 +3,7 @@
 #include "config.hpp"
 #include "vk_common.hpp"
 
+#include <atomic>
 #include <functional>
 #include <vector>
 
@@ -127,6 +128,13 @@ public:
 
     void waitIdle() const { vkDeviceWaitIdle(device_); }
 
+    // Whether the Khronos validation layer is loaded for this device. Never
+    // for an adopted device, whose instance (and messages) are its engine's.
+    bool     validationActive() const { return validationEnabled_; }
+    // Errors the validation layer has reported so far, warnings not counted.
+    // A test run with Config::validation should end with this at zero.
+    uint32_t validationErrorCount() const { return validationErrors_.load(); }
+
 private:
     void createInstance(const Config& config,
                         const std::vector<const char*>& requiredInstanceExtensions);
@@ -141,6 +149,8 @@ private:
     void release();
 
     bool validationEnabled_ = false;
+    // Written from the layer's callback, which may run on any thread.
+    std::atomic<uint32_t> validationErrors_{0};
     bool portabilityEnumeration_ = false;
     // False for an adopted device: its instance and device are not ours.
     bool ownsDevice_ = true;

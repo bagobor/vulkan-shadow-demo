@@ -1124,6 +1124,15 @@ void App::reportStats() {
             std::printf("  total        %7.3f ms\n",
                         timings.shadowMs + timings.sceneMs + timings.dofMs);
         }
+#ifndef __EMSCRIPTEN__
+        // The WebGPU renderer draws everything; only the Vulkan one culls.
+        const Renderer::CullStats& cull = renderer_->cullStats();
+        std::printf("\nFrustum culling (%s), last frame, in instances:\n"
+                    "  camera       %u drawn, %u culled\n"
+                    "  shadows      %u drawn, %u culled (summed over shadow passes)\n",
+                    config_.frustumCulling ? "on" : "off", cull.cameraDrawn, cull.cameraCulled,
+                    cull.shadowDrawn, cull.shadowCulled);
+#endif
         if (steadyFrames_ > 0) {
             const double ms =
                 std::chrono::duration<double, std::milli>(steadyEnd - steadyStart_).count();

@@ -102,7 +102,8 @@ add_executable(demo
 add_dependencies(demo wgsl)
 target_include_directories(demo PRIVATE "${VSD_ROOT}/src")
 target_link_libraries(demo PRIVATE
-    imgui_web Vulkan::Headers glm::glm props::props nlohmann_json::nlohmann_json cgltf stb_image)
+    imgui_web Vulkan::Headers glm::glm props::props nlohmann_json::nlohmann_json cgltf stb_image
+    meshoptimizer)
 # The page mounts the assets at /assets (see the --preload-file lines below).
 target_compile_definitions(demo PRIVATE ASSET_SOURCE_DIR="/assets")
 target_compile_options(demo PRIVATE ${VSD_PORTS} -fwasm-exceptions
