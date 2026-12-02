@@ -8,6 +8,9 @@ ImGui panel and the browser build are users of that library, not part of it.
 
 [`examples/mesh_viewer`](../examples/mesh_viewer/main.cpp) is a complete program
 of about 250 lines that uses nothing else from this repository.
+[`examples/offscreen`](../examples/offscreen/main.cpp) draws with no window at
+all, into images it owns and into another engine's command buffers (see
+[Without a swapchain](#without-a-swapchain)).
 
 ## Adding it to a CMake project
 
@@ -48,8 +51,8 @@ copy that folder and point `Config::shaderDir` at it.
 
 | Class | Owns | Lifetime |
 | --- | --- | --- |
-| `vsd::Device` | instance, surface, physical and logical device, queues, command pool | the whole program |
-| `vsd::Swapchain` | swapchain images and views | the window |
+| `vsd::Device` | instance, surface, physical and logical device, queues, command pool (or only the pool, for a device it adopts) | the whole program |
+| `vsd::Swapchain` | swapchain images and views (not needed without a window) | the window |
 | `vsd::Renderer` | every pass, pipeline and buffer, and the scene's GPU copies | one scene |
 
 Destroy them in reverse order. `~Renderer` waits for the GPU.
@@ -244,6 +247,100 @@ the demo uses it for frost on a surface nothing in the run reads it from. Your
 own classes work too: register them with `props::registry::class_<T>()` and the
 same keys.
 
+## Without a swapchain
+
+The renderer can also draw into images you own, with no window, surface or
+swapchain. Construct it with a `vsd::RenderTarget` instead of a swapchain:
+
+```cpp
+vsd::RenderTarget target;
+target.format      = VK_FORMAT_R8G8B8A8_SRGB;  // anything usable as a colour attachment
+target.extent      = {1280, 720};
+target.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;  // where the frame leaves it
+target.colorMode   = vsd::ColorMode::Srgb;     // what the tonemap writes
+vsd::Renderer renderer(device, config, vsd::buildScene("level", objects), target);
+```
+
+Every frame goes into a `vsd::TargetImage{image, view}`: an image of that
+format and extent with `COLOR_ATTACHMENT` usage, plus whatever its next user
+needs (`SAMPLED`, `TRANSFER_SRC`), and a 2D view of it. The frame overwrites the
+whole image, so its layout and contents before the frame do not matter. It ends
+in `finalLayout`. Pass a different image each frame or the same one; the
+renderer keeps no reference to it between calls.
+
+There are two ways to draw a frame.
+
+**`render(frame, image)`** records the frame into the renderer's own command
+buffer and submits it to the device's graphics queue. It does not wait;
+`finish()` does. Anything you submit to that queue afterwards sees the
+finished image. Use this with a device made for the purpose, including a
+headless one:
+
+```cpp
+vsd::Device device(config);        // no surface, no swapchain extension
+// ... renderer as above ...
+renderer.render(frame, {image, view});
+renderer.finish();
+// copy or sample `image`
+```
+
+**`recordFrame(cmd, frame, image)`** records the same commands into a command
+buffer you are recording, outside a render pass, and submits nothing. Put your
+own work before and after it and submit when you like, to a queue of the
+device's graphics family. When the command buffer has run, the image is in
+`finalLayout`. The render pass ends with a dependency to everything after it
+(`ALL_COMMANDS`, memory read and write), so later commands in the same buffer,
+or in later submissions, can use the image with no barrier of their own.
+`recordFrame` changes no other state you could rely on: it binds its own
+pipelines and descriptor sets.
+
+For that, the renderer's resources must live on your engine's `VkDevice`, so
+adopt it rather than creating a second one:
+
+```cpp
+vsd::ExternalDevice external;
+external.instance         = engineInstance;
+external.physicalDevice   = enginePhysicalDevice;
+external.device           = engineDevice;
+external.queueFamily      = graphicsFamily;
+external.queue            = graphicsQueue;     // used at construction for uploads
+external.enabledFeatures  = featuresYouEnabled;
+external.multiviewEnabled = multiviewEnabled;  // VkPhysicalDeviceMultiviewFeatures
+vsd::Device device(external);  // destroys only the command pool it makes
+```
+
+An adopted device needs an instance created for Vulkan 1.1 or later and the
+`imageCubeArray` feature; the constructor throws `std::invalid_argument` without
+that feature or when the family has no graphics. It uses `independentBlend`,
+`samplerAnisotropy` and multiview when you enabled them and goes without when
+you did not (without multiview the shadow pass draws each cube face in its own
+pass). On a portability driver such as MoltenVK, enable
+`VK_KHR_portability_subset` as the spec requires. The queue is used during
+construction and by `render()`; don't use it from another thread meanwhile.
+
+**Frames in flight.** The renderer keeps `Renderer::kFramesInFlight` (2) sets
+of per-frame buffers and uses them in turn. `render()` fences its own
+submissions. `recordFrame()` cannot see your fences, so it asks one thing:
+when you call it, the command buffer from `kFramesInFlight` calls earlier has
+finished on the GPU. An engine that waits on frame N-2's fence before
+recording frame N already does this.
+
+**Resizing.** `setTargetExtent(extent)` rebuilds what is sized to the target
+(depth, colour and depth of field images). It waits for the device to go idle,
+so call it between frames with nothing from `recordFrame()` left unsubmitted.
+The format and `finalLayout` stay, and so does `overlayRenderPass()`, so an
+overlay keeps working.
+
+Overlays (below) work the same way: they are recorded into the final pass before
+the image is left in `finalLayout`. `requestScreenshot()` only captures
+`drawFrame()`; without a swapchain, copy the image yourself, as
+[`examples/offscreen`](../examples/offscreen/main.cpp) does. That program draws
+the same frames both ways, with `render()` on a headless device and with
+`recordFrame()` in a small stand-in engine, and checks that the two images match
+byte for byte. ctest runs it as the `offscreen` test, which is skipped where
+there is no Vulkan device. A program that only draws offscreen links
+`vsd::render` alone, without GLFW.
+
 ## Drawing on top: UI and debug overlays
 
 ```cpp
@@ -253,7 +350,8 @@ renderer.setOverlay([](VkCommandBuffer cmd) {
 ```
 
 The overlay is recorded inside the final pass, after tonemapping and before
-present, so it is neither tonemapped nor exposed. Pipelines it binds are built
+present (or before the image is left in its final layout, without a swapchain),
+so it is neither tonemapped nor exposed. Pipelines it binds are built
 against `renderer.overlayRenderPass()`, subpass 0, one sample. That pass belongs
 to the renderer, so an overlay backend is initialised after creating a renderer
 and shut down before destroying it; [`src/app.cpp`](../src/app.cpp)
@@ -261,8 +359,10 @@ and shut down before destroying it; [`src/app.cpp`](../src/app.cpp)
 
 ## Limits
 
-- The renderer presents to its own swapchain. Rendering into an image you own,
-  or into another engine's command buffer, is not supported yet.
+- One render target per renderer: one format, one extent at a time, and either
+  a swapchain or caller images, chosen at construction.
+- `recordFrame()` needs the command buffer on a queue of the adopted device's
+  graphics family; the renderer does no queue family ownership transfers.
 - Vulkan 1.1, one graphics queue, one renderer per device at a time.
 - Point lights only; at most `vsd::kMaxLights` (`frame_types.hpp`).
 - The scene's material count and texture sets are fixed at construction.
