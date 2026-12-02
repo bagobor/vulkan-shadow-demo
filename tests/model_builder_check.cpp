@@ -93,6 +93,11 @@ void checkValidation() {
     triangle(vertices, indices);
     check(std::abs(vertices[0].normal.y - 1.0f) < 1e-6f,
           "computeNormals points a counter-clockwise XZ triangle up");
+    indices = {0, 1, 3};
+    check(throws([&] { vsd::computeNormals(vertices, indices); }),
+          "computeNormals refuses an index past the vertices");
+    check(std::abs(vertices[0].normal.y - 1.0f) < 1e-6f,
+          "a refused computeNormals leaves the normals alone");
 }
 
 void checkSharingAndMoving() {

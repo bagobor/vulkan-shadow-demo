@@ -14,6 +14,38 @@
 namespace vsd {
 namespace {
 
+// Whether the tonemap's output for `mode` comes out right in `format`. Srgb
+// writes linear [0,1] and leaves the gamma encode to an _SRGB format;
+// ExtendedLinear writes values above 1 (and below 0), which only a float
+// format keeps; Hdr10 writes PQ-encoded values meant for 10-bit UNORM.
+bool formatSuitsColorMode(VkFormat format, ColorMode mode) {
+    switch (mode) {
+    case ColorMode::Srgb:
+        switch (format) {
+        case VK_FORMAT_R8_SRGB:
+        case VK_FORMAT_R8G8_SRGB:
+        case VK_FORMAT_R8G8B8_SRGB:
+        case VK_FORMAT_B8G8R8_SRGB:
+        case VK_FORMAT_R8G8B8A8_SRGB:
+        case VK_FORMAT_B8G8R8A8_SRGB:
+        case VK_FORMAT_A8B8G8R8_SRGB_PACK32: return true;
+        default: return false;
+        }
+    case ColorMode::ExtendedLinear:
+        switch (format) {
+        case VK_FORMAT_R16G16B16A16_SFLOAT:
+        case VK_FORMAT_R32G32B32A32_SFLOAT:
+        case VK_FORMAT_R16G16B16_SFLOAT:
+        case VK_FORMAT_R32G32B32_SFLOAT: return true;
+        default: return false;
+        }
+    case ColorMode::Hdr10:
+        return format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ||
+               format == VK_FORMAT_A2R10G10B10_UNORM_PACK32;
+    }
+    return false;
+}
+
 // Cube face order matches the Vulkan cubemap layer order: +X -X +Y -Y +Z -Z.
 // The up vectors below are the ones that make a *non* Y-flipped projection land
 // each face's texels exactly where the cubemap sampler expects them.
@@ -258,6 +290,11 @@ Renderer::Renderer(const Device& device, Swapchain* swapchain, const RenderTarge
                                     VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) {
             throw std::invalid_argument(
                 "RenderTarget: the device cannot render to this format");
+        }
+        if (!formatSuitsColorMode(target_.format, target_.colorMode)) {
+            throw std::invalid_argument(
+                "RenderTarget: the format does not suit colorMode (Srgb needs an _SRGB "
+                "format, ExtendedLinear a float one, Hdr10 a 10-bit UNORM one)");
         }
     }
     // The multiview variant of the module is only usable where the device

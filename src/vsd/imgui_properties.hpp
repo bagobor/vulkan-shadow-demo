@@ -88,7 +88,8 @@ bool editProperty(T& object, const props::property& p, const char* disabledReaso
             changed = p.set(&object, v);
         }
     } else if (type == typeid(int) || type == typeid(unsigned) || type == typeid(short) ||
-               type == typeid(unsigned short) || type == typeid(long long)) {
+               type == typeid(unsigned short) || type == typeid(long) ||
+               type == typeid(unsigned long) || type == typeid(long long)) {
         // Read and written through long long; the property refuses a value
         // its own type cannot hold, so an unsigned one never goes negative.
         long long v = p.template get<T, long long>(&object);
@@ -105,9 +106,13 @@ bool editProperty(T& object, const props::property& p, const char* disabledReaso
                                        ImGuiColorEditFlags_Float |
                                            (a.hdr ? ImGuiColorEditFlags_HDR : 0));
         } else {
+            // Each limit only when it is set: ImGui leaves a drag unclamped
+            // when min >= max, which would drop a lone min or max.
             const float step = a.hasStep ? static_cast<float>(a.step) : 0.01f;
-            edited = ImGui::DragFloat3(label, &v.x, step, static_cast<float>(a.min),
-                                       static_cast<float>(a.max), detail::numberFormat(a, "%.3f"));
+            const float lo = static_cast<float>(a.min), hi = static_cast<float>(a.max);
+            edited = ImGui::DragScalarN(label, ImGuiDataType_Float, &v.x, 3, step,
+                                        a.hasMin ? &lo : nullptr, a.hasMax ? &hi : nullptr,
+                                        detail::numberFormat(a, "%.3f"));
         }
         if (edited) changed = p.set(&object, v);
     } else if (type == typeid(std::string)) {

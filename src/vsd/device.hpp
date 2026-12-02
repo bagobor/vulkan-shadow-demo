@@ -19,6 +19,9 @@ struct ExternalDevice {
     // A queue of that family. Used at construction for uploads (with
     // vkQueueWaitIdle) and by Renderer::render(); never by recordFrame().
     // Vulkan requires the caller not to use it from another thread meanwhile.
+    // Renderer::setTargetExtent() and ~Renderer() call vkDeviceWaitIdle, which
+    // asks the same of every queue of the device, and also waits for the
+    // engine's own work.
     VkQueue          queue          = VK_NULL_HANDLE;
     // What was enabled in vkCreateDevice. The renderer turns off what is
     // missing where it can (independentBlend, samplerAnisotropy) and needs
@@ -125,7 +128,8 @@ public:
 private:
     void createInstance(const Config& config,
                         const std::vector<const char*>& requiredInstanceExtensions);
-    // Properties, multiview limits and the queue family's timestamp bits.
+    // Properties and multiview support and limits. The queue family's
+    // timestamp bits are read by the caller, which knows the family.
     void readPhysicalDeviceProperties();
     void createDebugMessenger();
     void pickPhysicalDevice();

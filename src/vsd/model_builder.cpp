@@ -91,6 +91,11 @@ std::shared_ptr<const Model> ModelBuilder::build() {
 }
 
 void computeNormals(std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices) {
+    for (const uint32_t index : indices) {
+        if (index >= vertices.size()) {
+            throw std::invalid_argument("computeNormals: index past the vertices");
+        }
+    }
     for (Vertex& vertex : vertices) vertex.normal = glm::vec3(0.0f);
     for (size_t i = 0; i + 2 < indices.size(); i += 3) {
         Vertex& a = vertices[indices[i]];

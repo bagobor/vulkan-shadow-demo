@@ -63,7 +63,8 @@ private:
 };
 
 // Smooth per-vertex normals from a triangle list, area weighted. Overwrites
-// whatever normals the vertices had.
+// whatever normals the vertices had. Throws std::invalid_argument, and
+// changes nothing, when an index is past the vertices.
 void computeNormals(std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices);
 
 }  // namespace vsd

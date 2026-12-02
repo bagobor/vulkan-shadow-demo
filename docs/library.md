@@ -254,12 +254,16 @@ swapchain. Construct it with a `vsd::RenderTarget` instead of a swapchain:
 
 ```cpp
 vsd::RenderTarget target;
-target.format      = VK_FORMAT_R8G8B8A8_SRGB;  // anything usable as a colour attachment
+target.format      = VK_FORMAT_R8G8B8A8_SRGB;  // a colour attachment format that suits colorMode
 target.extent      = {1280, 720};
 target.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;  // where the frame leaves it
 target.colorMode   = vsd::ColorMode::Srgb;     // what the tonemap writes
 vsd::Renderer renderer(device, config, vsd::buildScene("level", objects), target);
 ```
+
+The format has to suit the colour mode, or the constructor throws: `Srgb`
+needs an `_SRGB` format (the hardware does the gamma encode), `ExtendedLinear`
+a float one and `Hdr10` a 10-bit UNORM one.
 
 Every frame goes into a `vsd::TargetImage{image, view}`: an image of that
 format and extent with `COLOR_ATTACHMENT` usage, plus whatever its next user
@@ -328,7 +332,9 @@ recording frame N already does this.
 **Resizing.** `setTargetExtent(extent)` rebuilds what is sized to the target
 (depth, colour and depth of field images). It waits for the device to go idle,
 so call it between frames with nothing from `recordFrame()` left unsubmitted.
-The format and `finalLayout` stay, and so does `overlayRenderPass()`, so an
+On a device adopted from your engine that wait is `vkDeviceWaitIdle`, which
+Vulkan only allows while no other thread uses any of the device's queues (the
+renderer's destructor does the same). The format and `finalLayout` stay, and so does `overlayRenderPass()`, so an
 overlay keeps working.
 
 Overlays (below) work the same way: they are recorded into the final pass before

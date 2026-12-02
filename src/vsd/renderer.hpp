@@ -19,9 +19,10 @@ namespace vsd {
 // What a Renderer without a swapchain draws into. Every image handed to
 // render() or recordFrame() has this format and extent.
 struct RenderTarget {
-    // Any format usable as a colour attachment. The tonemap writes what
-    // colorMode asks for, so Srgb wants an _SRGB format (the hardware encodes
-    // the gamma), ExtendedLinear a float one and Hdr10 a 10-bit UNORM one.
+    // A format usable as a colour attachment that suits colorMode: the
+    // tonemap writes what colorMode asks for, so Srgb needs an _SRGB format
+    // (the hardware encodes the gamma), ExtendedLinear a float one and Hdr10
+    // a 10-bit UNORM one. The constructor refuses any other pairing.
     VkFormat      format = VK_FORMAT_R8G8B8A8_SRGB;
     VkExtent2D    extent{0, 0};
     // The layout the image is left in. Its layout before the frame does not
@@ -58,9 +59,12 @@ public:
              ExtentProvider extentProvider);
     // No swapchain: frames go into images you pass in. Throws
     // std::invalid_argument for an empty extent, a final layout of UNDEFINED
-    // or PREINITIALIZED, or a format the device cannot render to.
+    // or PREINITIALIZED, a format the device cannot render to, or a format
+    // that does not suit the colour mode (see RenderTarget::format).
     Renderer(const Device& device, const Config& config, SceneData scene,
              const RenderTarget& target);
+    // Waits for the whole device to go idle (vkDeviceWaitIdle) first; on an
+    // adopted device see ExternalDevice for what that asks of the engine.
     ~Renderer();
 
     Renderer(const Renderer&) = delete;
@@ -94,7 +98,8 @@ public:
     void finish();
     // Image and embedded modes: rebuilds the size-dependent images for a new
     // extent. Waits for the device to go idle, so call it between frames,
-    // with no command buffer recorded by recordFrame() still unsubmitted.
+    // with no command buffer recorded by recordFrame() still unsubmitted, and
+    // on an adopted device with no other thread using any of its queues.
     void setTargetExtent(VkExtent2D extent);
     // The swapchain's extent, or the render target's.
     VkExtent2D extent() const;

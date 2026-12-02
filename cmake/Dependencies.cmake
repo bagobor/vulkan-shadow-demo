@@ -5,8 +5,12 @@
 include(FetchContent)
 
 # Scene files are JSON; nlohmann/json is a single header.
-find_package(nlohmann_json 3.11 QUIET)
-if(NOT nlohmann_json_FOUND)
+# A parent project may already have the target (add_subdirectory or
+# FetchContent of nlohmann/json); defining it again would be an error.
+if(NOT TARGET nlohmann_json::nlohmann_json)
+    find_package(nlohmann_json 3.11 QUIET)
+endif()
+if(NOT TARGET nlohmann_json::nlohmann_json AND NOT nlohmann_json_FOUND)
     message(STATUS "nlohmann_json not found locally - fetching the single header")
     FetchContent_Declare(nlohmann_json_header
         URL "https://github.com/nlohmann/json/releases/download/v3.11.3/json.hpp"
@@ -15,7 +19,7 @@ if(NOT nlohmann_json_FOUND)
     FetchContent_MakeAvailable(nlohmann_json_header)
     # The release asset is a bare json.hpp, but the canonical include path is
     # <nlohmann/json.hpp>, so stage it under a matching directory.
-    set(NLOHMANN_INCLUDE_DIR "${CMAKE_BINARY_DIR}/_deps/nlohmann-include")
+    set(NLOHMANN_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/_deps/nlohmann-include")
     file(MAKE_DIRECTORY "${NLOHMANN_INCLUDE_DIR}/nlohmann")
     file(COPY "${nlohmann_json_header_SOURCE_DIR}/json.hpp"
          DESTINATION "${NLOHMANN_INCLUDE_DIR}/nlohmann")
@@ -42,7 +46,7 @@ FetchContent_Declare(cgltf_header
     URL_HASH "SHA256=e378a21c084bf1f288bb799de827bb26906efb024255f1ecf1705ea13f11c6ec"
     DOWNLOAD_NO_EXTRACT TRUE)
 FetchContent_MakeAvailable(cgltf_header)
-set(CGLTF_INCLUDE_DIR "${CMAKE_BINARY_DIR}/_deps/cgltf-include")
+set(CGLTF_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/_deps/cgltf-include")
 file(MAKE_DIRECTORY "${CGLTF_INCLUDE_DIR}")
 file(COPY "${cgltf_header_SOURCE_DIR}/cgltf.h" DESTINATION "${CGLTF_INCLUDE_DIR}")
 if(NOT TARGET cgltf)
@@ -59,7 +63,7 @@ FetchContent_Declare(stb_image_header
     URL_HASH "SHA256=594c2fe35d49488b4382dbfaec8f98366defca819d916ac95becf3e75f4200b3"
     DOWNLOAD_NO_EXTRACT TRUE)
 FetchContent_MakeAvailable(stb_image_header)
-set(STB_INCLUDE_DIR "${CMAKE_BINARY_DIR}/_deps/stb-include")
+set(STB_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/_deps/stb-include")
 file(MAKE_DIRECTORY "${STB_INCLUDE_DIR}")
 file(COPY "${stb_image_header_SOURCE_DIR}/stb_image.h" DESTINATION "${STB_INCLUDE_DIR}")
 if(NOT TARGET stb_image)
