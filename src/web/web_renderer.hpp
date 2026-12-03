@@ -4,18 +4,19 @@
 // src/renderer.hpp, drawing the same frame through WebGPU. App compiles
 // against either one unchanged. Only compiled by web/CMakeLists.txt.
 //
-// What carries over unchanged: the shaders (vsd.slang, compiled to WGSL per
-// entry point), the uniform blocks in frame_types.hpp, the scene and its
+// What carries over unchanged: the shaders (vsd.slang, cooked by sfxc into a
+// WGSL package), the uniform blocks in frame_types.hpp, the scene and its
 // instance arrays, and the pass order - shadow cube, scene, refraction, depth
 // of field, tonemap. What does not exist here: multiview (one pass per cube
 // face instead), the depth prepass, GPU timestamps, HDR output and frames in
 // flight (the browser paces the queue).
 //
-// The WGSL comes out of slangc with Vulkan-style binding numbers, where a
-// texture and its sampler may share a number; WebGPU needs every binding in a
-// group to be distinct, and has no push constants. loadModule() renumbers on
-// load (see web_renderer.cpp), and the bind groups are then built by resource
-// name from what each pipeline's shaders actually declare.
+// Pipelines and bind groups come from that package through sfx::wgpu, as the
+// Vulkan renderer's come through sfx::vk: blend, depth, culling and vertex
+// inputs from the effect's passes, bind group layouts from each pass's WGSL
+// bindings, and every bind group filled by binding name ("frame.ubo",
+// "material.baseColorMap", "pc"). WebGPU has no push constants; the push
+// block is a uniform buffer read with a dynamic offset, one block per view.
 
 #include "vsd/camera.hpp"
 #include "vsd/config.hpp"
@@ -23,9 +24,13 @@
 #include "vsd/scene.hpp"
 #include "web/web_gpu.hpp"
 
+#include "sfx/wgpu.h"
+
 #include <array>
 #include <functional>
+#include <span>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -91,15 +96,6 @@ public:
     };
     const TextureStats& textureStats() const { return textureStats_; }
 
-    // One resource a shader declares, after renumbering. `key` is the WGSL
-    // name without Slang's numeric suffix: "ubo", "shadowCube_texture", ...
-    struct ShaderBinding {
-        std::string key;
-        uint32_t    group   = 0;
-        uint32_t    binding = 0;
-        bool        used    = false;
-    };
-
 private:
     enum PipelineId : uint32_t {
         kShadow,
@@ -117,21 +113,13 @@ private:
         kPipelineCount
     };
 
+    // A pipeline and the package pass it was built from; the pass gives
+    // the bind group layouts.
     struct Pipeline {
-        wgpu::RenderPipeline       handle;
-        std::vector<ShaderBinding> bindings;
+        const sfx::PassRec*  pass = nullptr;
+        wgpu::RenderPipeline handle;
         explicit operator bool() const { return static_cast<bool>(handle); }
     };
-
-    // What a bind group entry points at; exactly one member is set.
-    struct Resource {
-        wgpu::Buffer      buffer;
-        uint64_t          offset = 0;
-        uint64_t          size   = WGPU_WHOLE_SIZE;
-        wgpu::TextureView view;
-        wgpu::Sampler     sampler;
-    };
-    using ResourceLookup = std::function<Resource(const std::string& key)>;
 
     // A fullscreen copy of one texture view into another, at the target's
     // size: mip chains and the backdrop downscale.
@@ -141,36 +129,16 @@ private:
         wgpu::RenderPipeline pipeline;
     };
 
-    struct ShaderModule {
-        wgpu::ShaderModule         module;
-        std::vector<ShaderBinding> bindings;
-        std::vector<uint32_t>      inputLocations;  // vertex stage only
-    };
-
-    struct ColorTarget {
-        wgpu::TextureFormat format    = wgpu::TextureFormat::Undefined;
-        wgpu::ColorWriteMask writeMask = wgpu::ColorWriteMask::All;
-        bool                 blend     = false;
-        wgpu::BlendState     blendState{};
-    };
-
-    struct PipelineDesc {
-        const char*              label = "";
-        std::string              vertex;
-        std::string              fragment;
-        std::vector<ColorTarget> targets;
-        bool                     depth        = false;
-        bool                     depthWrite   = false;
-        wgpu::CompareFunction    depthCompare = wgpu::CompareFunction::Less;
-        uint32_t                 samples      = 1;
-        wgpu::CullMode           cull         = wgpu::CullMode::None;
-        wgpu::FrontFace          frontFace    = wgpu::FrontFace::CCW;
-    };
-
-    const ShaderModule& loadModule(const std::string& entry);
-    Pipeline makePipeline(const PipelineDesc& desc);
-    wgpu::BindGroup makeBindGroup(const Pipeline& pipeline, uint32_t group,
-                                  const ResourceLookup& lookup, const char* label);
+    Pipeline makePipeline(const char* technique, std::vector<wgpu::TextureFormat> colors,
+                          bool depth, uint32_t samples = 1,
+                          const sfx::StateOverride* override = nullptr);
+    wgpu::BindGroup makeBindGroup(PipelineId pipeline, uint32_t group,
+                                  std::span<const sfx::wgpu::Resource> resources,
+                                  const char* label);
+    // Every group of a shadow pipeline for one view: the empty frame and
+    // material groups, the shadow uniforms, and the push block's offset.
+    void bindShadowGroups(const wgpu::RenderPassEncoder& pass, PipelineId pipeline,
+                          uint32_t view) const;
     wgpu::RenderPipeline blitPipeline(wgpu::TextureFormat format);
     BlitStep makeBlitStep(const wgpu::TextureView& source, const wgpu::TextureView& target,
                           wgpu::TextureFormat format);
@@ -186,7 +154,7 @@ private:
     void recreateSwapchain();
     void initUiBackend();
 
-    Resource sceneResource(const std::string& key) const;
+    std::vector<sfx::wgpu::Resource> frameResources() const;
     const wgpu::BindGroup& materialGroup(PipelineId pipeline, uint32_t textureSet);
 
     void updateUniforms(const FrameContext& frameContext);
@@ -217,7 +185,8 @@ private:
     ExtentProvider extentProvider_;
     SceneData      scene_;
 
-    std::map<std::string, ShaderModule> modules_;
+    std::unique_ptr<sfx::wgpu::Effect> effect_;
+    std::vector<sfx::wgpu::VertexAttribute> vertexAttributes_;
     std::array<Pipeline, kPipelineCount> pipelines_{};
     std::map<wgpu::TextureFormat, wgpu::RenderPipeline> blitPipelines_;
     wgpu::BindGroupLayout blitLayout_;
@@ -241,7 +210,8 @@ private:
     wgpu::TextureView              shadowCubeView_, scatterCubeView_, shadowDepthView_;
     std::vector<wgpu::TextureView> shadowFaceViews_, scatterFaceViews_;
     std::vector<BlitStep>          shadowMipSteps_;
-    std::vector<wgpu::BindGroup>   shadowGroups_, xmitGroups_;  // one per view
+    // Per shadow pipeline (kShadow, kShadowXmit): its bind groups by index.
+    std::array<std::vector<wgpu::BindGroup>, 2> shadowGroups_;
     wgpu::Sampler                  shadowSampler_, backdropSampler_, hdrSampler_;
 
     // ----------------------------------------------------- size-dependent ones

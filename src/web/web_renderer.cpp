@@ -8,10 +8,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <fstream>
 #include <iostream>
-#include <regex>
-#include <sstream>
+#include <optional>
 #include <stdexcept>
 
 namespace vsd {
@@ -66,19 +64,6 @@ struct Varyings {
     return textureSampleLevel(src, srcSampler, in.uv, 0.0);
 }
 )";
-
-std::string readFile(const std::string& path) {
-    std::ifstream file(path, std::ios::binary);
-    if (!file) throw std::runtime_error("cannot open " + path);
-    std::ostringstream contents;
-    contents << file.rdbuf();
-    return contents.str();
-}
-
-std::string stripSuffix(const std::string& name) {
-    static const std::regex suffix(R"(_\d+$)");
-    return std::regex_replace(name, suffix, "");
-}
 
 uint32_t mipLevelsFor(uint32_t width, uint32_t height) {
     return static_cast<uint32_t>(std::floor(std::log2(std::max(width, height)))) + 1u;
@@ -155,223 +140,52 @@ wgpu::RenderPassColorAttachment colorAttachment(const wgpu::TextureView& view,
 
 // ------------------------------------------------------------------ shaders
 
-// slangc's WGSL keeps the Vulkan binding numbers, and those let a texture and
-// its sampler share one: `Sampler2D x` is a combined image sampler there, so
-// the texture sits at b and the sampler, which slangc places at b + 1, can
-// overlap the next texture's b. WebGPU needs distinct numbers per group, so
-// every binding is doubled and a combined sampler goes in the odd slot right
-// after its texture: texture b -> 2b, its sampler (at b + 1) -> 2b + 1. A
-// plain sampler or a buffer has no partner and just doubles.
-//
-// Two more rewrites. The push constant comes out as a bare `var<uniform>` with
-// no binding at all; it is given one (200) and fed from a uniform buffer, one
-// block per shadow view. And slangc numbers the columns of the nested
-// InstanceTransform struct in the vertex input wrongly (col1 lands on location
-// 1, the normal's); the Vulkan layout has them at 2-5, so they are put back.
-const Renderer::ShaderModule& Renderer::loadModule(const std::string& entry) {
-    if (auto found = modules_.find(entry); found != modules_.end()) return found->second;
-
-    std::string  source = readFile(std::string(kShaderDirectory) + "/" + entry + ".wgsl");
-    ShaderModule result;
-
-    static const std::regex declaration(
-        R"(@binding\((\d+)\) @group\((\d+)\) var(<uniform>)? (\w+) : ([^;]+);)");
-    std::string rewritten;
-    std::vector<std::string> names;
-    {
-        auto last = source.cbegin();
-        for (std::sregex_iterator it(source.begin(), source.end(), declaration), end;
-             it != end; ++it) {
-            const std::smatch& match = *it;
-            const uint32_t original = static_cast<uint32_t>(std::stoul(match[1].str()));
-            const uint32_t group    = static_cast<uint32_t>(std::stoul(match[2].str()));
-            const std::string name  = match[4].str();
-            const bool combinedSampler = name.find("_sampler_") != std::string::npos;
-            const uint32_t binding = combinedSampler ? 2 * original - 1 : 2 * original;
-
-            rewritten.append(last, match[0].first);
-            rewritten += "@binding(" + std::to_string(binding) + ") @group(" +
-                         std::to_string(group) + ") var" + match[3].str() + " " + name +
-                         " : " + match[5].str() + ";";
-            last = match[0].second;
-            result.bindings.push_back({stripSuffix(name), group, binding, false});
-            names.push_back(name);
-        }
-        rewritten.append(last, source.cend());
-    }
-
-    static const std::regex pushConstant(R"((^|\n)var<uniform> (\w+) : ([^;]+);)");
-    std::smatch push;
-    if (std::regex_search(rewritten, push, pushConstant)) {
-        const std::string name = push[2].str();
-        rewritten = std::regex_replace(rewritten, pushConstant,
-                                       "$1@binding(200) @group(0) var<uniform> $2 : $3;");
-        result.bindings.push_back({stripSuffix(name), 0, 200, false});
-        names.push_back(name);
-    }
-
-    // The vertex input struct: fix the matrix columns, then read its locations.
-    static const std::regex inputStruct(R"(struct vertexInput_0\s*\{[^}]*\})");
-    std::smatch inputs;
-    if (std::regex_search(rewritten, inputs, inputStruct)) {
-        static const std::regex column(R"(@location\(\d+\) col(\d)_(\d+) :)");
-        std::string block = inputs[0].str();
-        std::string fixed;
-        auto last = block.cbegin();
-        for (std::sregex_iterator it(block.begin(), block.end(), column), end; it != end;
-             ++it) {
-            const std::smatch& match = *it;
-            fixed.append(last, match[0].first);
-            fixed += "@location(" + std::to_string(2 + std::stoi(match[1].str())) + ") col" +
-                     match[1].str() + "_" + match[2].str() + " :";
-            last = match[0].second;
-        }
-        fixed.append(last, block.cend());
-        rewritten.replace(static_cast<size_t>(inputs.position(0)),
-                          static_cast<size_t>(inputs.length(0)), fixed);
-
-        static const std::regex location(R"(@location\((\d+)\))");
-        for (std::sregex_iterator it(fixed.begin(), fixed.end(), location), end; it != end;
-             ++it) {
-            result.inputLocations.push_back(
-                static_cast<uint32_t>(std::stoul((*it)[1].str())));
-        }
-    }
-
-    // A declaration the entry point never touches is not in the auto layout,
-    // and naming it in a bind group is an error. Used = named anywhere else.
-    for (size_t i = 0; i < names.size(); ++i) {
-        const std::regex word("\\b" + names[i] + "\\b");
-        const auto uses = std::distance(
-            std::sregex_iterator(rewritten.begin(), rewritten.end(), word),
-            std::sregex_iterator());
-        result.bindings[i].used = uses > 1;
-    }
-
-    // The shading samples textures inside per-light loops and branches that
-    // WGSL's uniformity analysis cannot prove uniform, though they are (the
-    // light count is a uniform). SPIR-V asks nothing of the kind.
-    rewritten.insert(0, "diagnostic(off, derivative_uniformity);\n");
-
-    wgpu::ShaderSourceWGSL wgsl{};
-    wgsl.code = rewritten.c_str();
-    wgpu::ShaderModuleDescriptor desc{};
-    desc.nextInChain = &wgsl;
-    desc.label       = entry.c_str();
-    result.module    = device_.handle().CreateShaderModule(&desc);
-
-    return modules_.emplace(entry, std::move(result)).first->second;
-}
-
-Renderer::Pipeline Renderer::makePipeline(const PipelineDesc& desc) {
-    const ShaderModule& vertex   = loadModule(desc.vertex);
-    const ShaderModule& fragment = loadModule(desc.fragment);
-
-    // Vertex buffers: slot 0 per vertex, slot 1 per instance, exactly as the
-    // Vulkan bindings - and the same attribute table, filtered to the
-    // locations this entry point declares.
-    std::array<std::vector<wgpu::VertexAttribute>, 2> attributes;
-    for (const VkVertexInputAttributeDescription& attribute : allVertexAttributeDescriptions()) {
-        if (std::find(vertex.inputLocations.begin(), vertex.inputLocations.end(),
-                      attribute.location) == vertex.inputLocations.end()) {
-            continue;
-        }
-        wgpu::VertexAttribute out{};
-        out.format         = toVertexFormat(attribute.format);
-        out.offset         = attribute.offset;
-        out.shaderLocation = attribute.location;
-        attributes[attribute.binding].push_back(out);
-    }
-    std::array<wgpu::VertexBufferLayout, 2> buffers{};
-    buffers[0].stepMode       = wgpu::VertexStepMode::Vertex;
-    buffers[0].arrayStride    = sizeof(Vertex);
-    buffers[0].attributeCount = attributes[0].size();
-    buffers[0].attributes     = attributes[0].data();
-    buffers[1].stepMode       = wgpu::VertexStepMode::Instance;
-    buffers[1].arrayStride    = sizeof(InstanceData);
-    buffers[1].attributeCount = attributes[1].size();
-    buffers[1].attributes     = attributes[1].data();
-    const size_t bufferCount = !attributes[1].empty() ? 2 : (!attributes[0].empty() ? 1 : 0);
-
-    std::vector<wgpu::ColorTargetState> targets(desc.targets.size());
-    for (size_t i = 0; i < desc.targets.size(); ++i) {
-        targets[i].format    = desc.targets[i].format;
-        targets[i].writeMask = desc.targets[i].writeMask;
-        targets[i].blend     = desc.targets[i].blend ? &desc.targets[i].blendState : nullptr;
-    }
-
-    wgpu::FragmentState fragmentState{};
-    fragmentState.module      = fragment.module;
-    fragmentState.entryPoint  = desc.fragment.c_str();
-    fragmentState.targetCount = targets.size();
-    fragmentState.targets     = targets.data();
-
-    wgpu::DepthStencilState depth{};
-    depth.format            = kDepthFormat;
-    depth.depthWriteEnabled = desc.depthWrite;
-    depth.depthCompare      = desc.depthCompare;
-
-    wgpu::RenderPipelineDescriptor pipeline{};
-    pipeline.label              = desc.label;
-    pipeline.vertex.module      = vertex.module;
-    pipeline.vertex.entryPoint  = desc.vertex.c_str();
-    pipeline.vertex.bufferCount = bufferCount;
-    pipeline.vertex.buffers     = buffers.data();
-    pipeline.primitive.topology  = wgpu::PrimitiveTopology::TriangleList;
-    pipeline.primitive.cullMode  = desc.cull;
-    pipeline.primitive.frontFace = desc.frontFace;
-    pipeline.depthStencil       = desc.depth ? &depth : nullptr;
-    pipeline.multisample.count  = desc.samples;
-    pipeline.fragment           = &fragmentState;
-
+Renderer::Pipeline Renderer::makePipeline(const char* technique,
+                                          std::vector<wgpu::TextureFormat> colors, bool depth,
+                                          uint32_t samples, const sfx::StateOverride* override) {
     Pipeline result;
-    result.handle = device_.handle().CreateRenderPipeline(&pipeline);
-    // Both stages' declarations, once per slot; used if either stage uses it.
-    for (const ShaderModule* module : {&vertex, &fragment}) {
-        for (const ShaderBinding& binding : module->bindings) {
-            auto same = std::find_if(result.bindings.begin(), result.bindings.end(),
-                                     [&](const ShaderBinding& other) {
-                                         return other.group == binding.group &&
-                                                other.binding == binding.binding;
-                                     });
-            if (same == result.bindings.end()) {
-                result.bindings.push_back(binding);
-            } else {
-                same->used = same->used || binding.used;
-            }
-        }
+    result.pass = effect_->pass(technique);
+    if (!result.pass) {
+        throw std::runtime_error(std::string("vsd_web.sfxpkg has no technique ") + technique);
     }
+    // Slot 0 per vertex, slot 1 per instance, exactly as the Vulkan bindings.
+    static constexpr std::array<sfx::wgpu::VertexBuffer, 2> kBuffers{{
+        {sizeof(Vertex), wgpu::VertexStepMode::Vertex},
+        {sizeof(InstanceData), wgpu::VertexStepMode::Instance},
+    }};
+    sfx::wgpu::PipelineDesc desc;
+    desc.colorFormats     = colors;
+    desc.depthFormat      = depth ? kDepthFormat : wgpu::TextureFormat::Undefined;
+    desc.samples          = samples;
+    desc.vertexBuffers    = kBuffers;
+    desc.vertexAttributes = vertexAttributes_;
+    desc.override         = override;
+    result.handle = effect_->renderPipeline(*result.pass, desc);
+    if (!result.handle) throw std::runtime_error("web renderer: " + effect_->error());
     return result;
 }
 
-wgpu::BindGroup Renderer::makeBindGroup(const Pipeline& pipeline, uint32_t group,
-                                        const ResourceLookup& lookup, const char* label) {
-    std::vector<wgpu::BindGroupEntry> entries;
-    for (const ShaderBinding& binding : pipeline.bindings) {
-        if (binding.group != group || !binding.used) continue;
-        const Resource resource = lookup(binding.key);
-        if (!resource.buffer && !resource.view && !resource.sampler) {
-            std::cerr << "web renderer: nothing to bind for '" << binding.key << "' in "
-                      << label << "\n";
-            continue;
-        }
-        wgpu::BindGroupEntry entry{};
-        entry.binding     = binding.binding;
-        entry.buffer      = resource.buffer;
-        entry.offset      = resource.offset;
-        entry.size        = resource.size;
-        entry.textureView = resource.view;
-        entry.sampler     = resource.sampler;
-        entries.push_back(entry);
-    }
-    if (entries.empty()) return nullptr;
+wgpu::BindGroup Renderer::makeBindGroup(PipelineId pipeline, uint32_t group,
+                                        std::span<const sfx::wgpu::Resource> resources,
+                                        const char* label) {
+    wgpu::BindGroup result =
+        effect_->bindGroup(*pipelines_[pipeline].pass, group, resources, label);
+    if (!result) throw std::runtime_error("web renderer: " + effect_->error());
+    return result;
+}
 
-    wgpu::BindGroupDescriptor desc{};
-    desc.label      = label;
-    desc.layout     = pipeline.handle.GetBindGroupLayout(group);
-    desc.entryCount = entries.size();
-    desc.entries    = entries.data();
-    return device_.handle().CreateBindGroup(&desc);
+void Renderer::bindShadowGroups(const wgpu::RenderPassEncoder& pass, PipelineId pipeline,
+                                uint32_t view) const {
+    const sfx::wgpu::PassLayout* layout = effect_->layout(*pipelines_[pipeline].pass);
+    const std::vector<wgpu::BindGroup>& groups = shadowGroups_[pipeline == kShadow ? 0 : 1];
+    for (uint32_t group = 0; group < groups.size(); ++group) {
+        if (group == layout->pushGroup) {
+            const uint32_t offset = static_cast<uint32_t>(kPushStride * view);
+            pass.SetBindGroup(group, groups[group], 1, &offset);
+        } else {
+            pass.SetBindGroup(group, groups[group]);
+        }
+    }
 }
 
 wgpu::RenderPipeline Renderer::blitPipeline(wgpu::TextureFormat format) {
@@ -477,6 +291,31 @@ Renderer::Renderer(const Device& device, Swapchain& swapchain, const Config& con
         config_.multiview = false;
     }
     pickFormats();
+
+    const std::string packagePath = std::string(kShaderDirectory) + "/vsd_web.sfxpkg";
+    std::string       error;
+    std::optional<sfx::Package> package = sfx::Package::load(packagePath, &error);
+    if (!package) throw std::runtime_error(packagePath + ": " + error);
+    effect_ = std::make_unique<sfx::wgpu::Effect>(device_.handle(), std::move(*package));
+    // Depth is read with textureLoad, and Depth32Float does not filter.
+    effect_->setSampleType("frame.sceneDepth", wgpu::TextureSampleType::UnfilterableFloat);
+
+    // The vertex layout of scene.hpp under the names vsd.slang's vertex
+    // inputs have, by location, as in the Vulkan renderer.
+    static constexpr std::array<const char*, 10> kInputNames{
+        "input.position",      "input.normal",        "input.instance.col0",
+        "input.instance.col1", "input.instance.col2", "input.instance.col3",
+        "input.color",         "input.surface",       "input.blur",
+        "input.uv"};
+    for (const VkVertexInputAttributeDescription& a : allVertexAttributeDescriptions()) {
+        sfx::wgpu::VertexAttribute attribute;
+        attribute.name   = kInputNames.at(a.location);
+        attribute.buffer = a.binding;
+        attribute.offset = a.offset;
+        attribute.format = toVertexFormat(a.format);
+        vertexAttributes_.push_back(attribute);
+    }
+
     // The samplers come first: the blit steps built below bind one.
     wgpu::SamplerDescriptor linear{};
     linear.label        = "linear clamp";
@@ -781,152 +620,96 @@ void Renderer::createMaterialResources() {
 void Renderer::createPipelines() {
     const wgpu::TextureFormat canvas = swapchain_.viewFormat();
 
-    // toTargetClip() puts every vertex at the framebuffer position Vulkan
-    // gives it, so each front face is the one renderer.cpp names.
-    PipelineDesc shadow;
-    shadow.label    = "shadow";
-    shadow.vertex   = "shadowVertexMain";
-    shadow.fragment = "shadowFragmentMain";
-    shadow.targets  = {{shadowColorFormat_, wgpu::ColorWriteMask::Red}};
-    if (useScatter_) shadow.targets.push_back({shadowScatterFormat_, wgpu::ColorWriteMask::None});
-    shadow.depth      = true;
-    shadow.depthWrite = true;
-    pipelines_[kShadow] = makePipeline(shadow);
-
+    // Blend, write masks, depth and culling are the package's: vsd.slang's
+    // [State] attributes. toTargetClip() puts every vertex at the framebuffer
+    // position Vulkan gives it, so each front face is the one it names.
+    std::vector<wgpu::TextureFormat> shadowTargets{shadowColorFormat_};
+    if (useScatter_) shadowTargets.push_back(shadowScatterFormat_);
+    pipelines_[kShadow] = makePipeline("shadow", shadowTargets, true);
     if (useTransmittance_) {
-        PipelineDesc xmit;
-        xmit.label    = "shadow transmittance";
-        xmit.vertex   = useScatter_ ? "shadowXmitFrostVertexMain" : "shadowXmitVertexMain";
-        xmit.fragment = useScatter_ ? "shadowXmitFrostFragmentMain" : "shadowXmitFragmentMain";
-        ColorTarget tint{shadowColorFormat_,
-                         wgpu::ColorWriteMask::Green | wgpu::ColorWriteMask::Blue |
-                             wgpu::ColorWriteMask::Alpha,
-                         true};
-        tint.blendState.color = {wgpu::BlendOperation::Add, wgpu::BlendFactor::Zero,
-                                 wgpu::BlendFactor::Src};
-        tint.blendState.alpha = {wgpu::BlendOperation::Add, wgpu::BlendFactor::Zero,
-                                 wgpu::BlendFactor::SrcAlpha};
-        xmit.targets = {tint};
-        if (useScatter_) {
-            ColorTarget scatter{shadowScatterFormat_, wgpu::ColorWriteMask::Red, true};
-            scatter.blendState.color = {wgpu::BlendOperation::Max, wgpu::BlendFactor::One,
-                                        wgpu::BlendFactor::One};
-            scatter.blendState.alpha = scatter.blendState.color;
-            xmit.targets.push_back(scatter);
-        }
-        xmit.depth     = true;
-        xmit.cull      = wgpu::CullMode::Back;
-        xmit.frontFace = wgpu::FrontFace::CW;
-        pipelines_[kShadowXmit] = makePipeline(xmit);
+        pipelines_[kShadowXmit] =
+            makePipeline(useScatter_ ? "shadowXmitFrost" : "shadowXmit", shadowTargets, true);
     }
 
-    PipelineDesc scene;
-    scene.label      = "scene";
-    scene.vertex     = "sceneVertexMain";
-    scene.fragment   = "sceneFragmentMain";
-    scene.targets    = {{kHdrFormat}};
-    scene.depth      = true;
-    scene.depthWrite = true;
-    scene.samples    = msaaSamples_;
-    scene.cull       = wgpu::CullMode::Back;
-    scene.frontFace  = wgpu::FrontFace::CCW;
-    pipelines_[kScene] = makePipeline(scene);
+    pipelines_[kScene] = makePipeline("scene", {kHdrFormat}, true, msaaSamples_);
 
-    PipelineDesc transparent = scene;
-    transparent.label        = "transparent";
+    // The transparent draws are the scene technique blended over what is
+    // there, without writing depth, as the Vulkan renderer draws them.
+    sfx::StateOverride transparent;
+    sfx::BlendTarget   blend;
+    blend.enable   = 1;
+    blend.srcColor = sfx::BlendFactor::SrcAlpha;
+    blend.dstColor = sfx::BlendFactor::OneMinusSrcAlpha;
+    blend.srcAlpha = sfx::BlendFactor::One;
+    blend.dstAlpha = sfx::BlendFactor::OneMinusSrcAlpha;
+    transparent.targets[0]   = blend;
     transparent.depthWrite   = false;
-    transparent.depthCompare = wgpu::CompareFunction::LessEqual;
-    transparent.targets[0].blend = true;
-    transparent.targets[0].blendState.color = {wgpu::BlendOperation::Add,
-                                               wgpu::BlendFactor::SrcAlpha,
-                                               wgpu::BlendFactor::OneMinusSrcAlpha};
-    transparent.targets[0].blendState.alpha = {wgpu::BlendOperation::Add,
-                                               wgpu::BlendFactor::One,
-                                               wgpu::BlendFactor::OneMinusSrcAlpha};
-    pipelines_[kTransparent] = makePipeline(transparent);
-
+    transparent.depthCompare = sfx::CompareOp::LessEqual;
+    pipelines_[kTransparent] = makePipeline("scene", {kHdrFormat}, true, msaaSamples_,
+                                            &transparent);
     if (useRefraction_) {
-        PipelineDesc refract = transparent;
-        refract.label    = "refract";
-        refract.vertex   = "sceneRefractVertexMain";
-        refract.fragment = "sceneRefractFragmentMain";
-        refract.targets[0].blendState.color.srcFactor = wgpu::BlendFactor::One;
-        pipelines_[kRefract] = makePipeline(refract);
+        pipelines_[kRefract] = makePipeline("sceneRefract", {kHdrFormat}, true, msaaSamples_);
     }
 
-    const auto fullscreen = [&](const char* label, const char* fragment,
-                                std::vector<ColorTarget> targets) {
-        PipelineDesc desc;
-        desc.label    = label;
-        desc.vertex   = "tonemapVertexMain";
-        desc.fragment = fragment;
-        desc.targets  = std::move(targets);
-        return makePipeline(desc);
-    };
-    pipelines_[kTonemap] = fullscreen("tonemap", "tonemapFragmentMain", {{canvas}});
+    pipelines_[kTonemap] = makePipeline("tonemap", {canvas}, false);
     if (dofAvailable_) {
         const bool ms = msaaSamples_ > 1;
-        pipelines_[kTonemapDof] = fullscreen(
-            "tonemap dof", ms ? "tonemapDofMsMain" : "tonemapDofSingleMain", {{canvas}});
-        pipelines_[kDofPrefilter] = fullscreen(
-            "dof prefilter", ms ? "dofPrefilterMsMain" : "dofPrefilterSingleMain",
-            {{kHdrFormat}});
-        pipelines_[kDofTileRows] = fullscreen("dof tile rows", "dofTileRowsMain",
-                                              {{kDofTileFormat}});
-        pipelines_[kDofTileMax] = fullscreen("dof tile max", "dofTileMaxMain",
-                                             {{kDofTileFormat}});
-        pipelines_[kDofGather] = fullscreen("dof gather", "dofGatherMain",
-                                            {{kHdrFormat}, {kHdrFormat}});
-        pipelines_[kDofFill] = fullscreen("dof fill", "dofFillMain",
-                                          {{kHdrFormat}, {kHdrFormat}});
+        pipelines_[kTonemapDof] =
+            makePipeline(ms ? "tonemapDofMs" : "tonemapDofSingle", {canvas}, false);
+        pipelines_[kDofPrefilter] =
+            makePipeline(ms ? "dofPrefilterMs" : "dofPrefilterSingle", {kHdrFormat}, false);
+        pipelines_[kDofTileRows] = makePipeline("dofTileRows", {kDofTileFormat}, false);
+        pipelines_[kDofTileMax]  = makePipeline("dofTileMax", {kDofTileFormat}, false);
+        pipelines_[kDofGather]   = makePipeline("dofGather", {kHdrFormat, kHdrFormat}, false);
+        pipelines_[kDofFill]     = makePipeline("dofFill", {kHdrFormat, kHdrFormat}, false);
     }
 }
 
 void Renderer::createShadowBindGroups() {
-    shadowGroups_.clear();
-    xmitGroups_.clear();
-    for (uint32_t view = 0; view < shadowViewCount_; ++view) {
-        const ResourceLookup lookup = [&](const std::string& key) {
-            Resource resource;
-            if (key == "pc") {
-                resource.buffer = pushBuffer_;
-                resource.offset = kPushStride * view;
-                resource.size   = sizeof(ShadowPushConstants) < 16 ? 16 : sizeof(ShadowPushConstants);
-            } else if (key == "shadowUbo") {
-                resource.buffer = shadowUniformBuffer_;
-            }
-            return resource;
-        };
-        shadowGroups_.push_back(makeBindGroup(pipelines_[kShadow], 0, lookup, "shadow"));
-        if (pipelines_[kShadowXmit]) {
-            xmitGroups_.push_back(
-                makeBindGroup(pipelines_[kShadowXmit], 0, lookup, "shadow transmittance"));
+    // The push block is bound once over the whole buffer of per-view blocks;
+    // bindShadowGroups() picks a view's with the dynamic offset.
+    const std::array<sfx::wgpu::Resource, 2> resources{{
+        {.name = "shadowPass.ubo", .buffer = shadowUniformBuffer_},
+        {.name = "pc", .buffer = pushBuffer_},
+    }};
+    for (const PipelineId id : {kShadow, kShadowXmit}) {
+        std::vector<wgpu::BindGroup>& groups = shadowGroups_[id == kShadow ? 0 : 1];
+        groups.clear();
+        if (!pipelines_[id]) continue;
+        const sfx::wgpu::PassLayout* layout = effect_->layout(*pipelines_[id].pass);
+        if (!layout) throw std::runtime_error("web renderer: " + effect_->error());
+        for (uint32_t group = 0; group < layout->groups.size(); ++group) {
+            groups.push_back(makeBindGroup(id, group, resources, "shadow"));
         }
     }
 }
 
-Renderer::Resource Renderer::sceneResource(const std::string& key) const {
-    Resource r;
-    if (key == "ubo") r.buffer = uniformBuffer_;
-    else if (key == "dofUbo") r.buffer = dofUniformBuffer_;
-    else if (key == "shadowCube_texture") r.view = shadowCubeView_;
-    else if (key == "shadowCube_sampler") r.sampler = shadowSampler_;
-    else if (key == "shadowScatter_texture") r.view = scatterCubeView_;
-    else if (key == "shadowScatter_sampler") r.sampler = shadowSampler_;
-    else if (key == "backdrop_texture") r.view = backdropView_;
-    else if (key == "backdrop_sampler") r.sampler = backdropSampler_;
-    else if (key == "hdrScene_texture") r.view = hdrResolveView_;
-    else if (key == "hdrScene_sampler") r.sampler = hdrSampler_;
-    else if (key == "sceneDepthMs" || key == "sceneDepth") r.view = depthSampleView_;
-    else if (key == "dofPrefilter") r.view = dofPrefilter_;
-    else if (key == "dofTileRows") r.view = dofTileRows_;
-    else if (key == "dofTileMax") r.view = dofTileMax_;
-    else if (key == "dofNearGather") r.view = dofNearGather_;
-    else if (key == "dofFarGather") r.view = dofFarGather_;
-    else if (key == "dofNearLayer") r.view = dofNearLayer_;
-    else if (key == "dofFarLayer") r.view = dofFarLayer_;
-    else if (key == "dofLinear") r.sampler = backdropSampler_;
-    return r;
+std::vector<sfx::wgpu::Resource> Renderer::frameResources() const {
+    // Every pass's frame group draws from this one list; each takes the
+    // bindings its own code reads. The depth of field views are null when it
+    // is off, and then no pipeline that reads them exists.
+    return {
+        {.name = "frame.ubo", .buffer = uniformBuffer_},
+        {.name = "frame.dofUbo", .buffer = dofUniformBuffer_},
+        {.name = "frame.shadowCube", .view = shadowCubeView_},
+        {.name = "frame.shadowCubeSampler", .sampler = shadowSampler_},
+        {.name = "frame.shadowScatter", .view = scatterCubeView_},
+        {.name = "frame.shadowScatterSampler", .sampler = shadowSampler_},
+        {.name = "frame.backdrop", .view = backdropView_},
+        {.name = "frame.backdropSampler", .sampler = backdropSampler_},
+        {.name = "frame.hdrScene", .view = hdrResolveView_},
+        {.name = "frame.hdrSceneSampler", .sampler = hdrSampler_},
+        {.name = "frame.sceneDepthMs", .view = depthSampleView_},
+        {.name = "frame.sceneDepth", .view = depthSampleView_},
+        {.name = "frame.dofPrefilter", .view = dofPrefilter_},
+        {.name = "frame.dofTileRows", .view = dofTileRows_},
+        {.name = "frame.dofTileMax", .view = dofTileMax_},
+        {.name = "frame.dofNearGather", .view = dofNearGather_},
+        {.name = "frame.dofFarGather", .view = dofFarGather_},
+        {.name = "frame.dofNearLayer", .view = dofNearLayer_},
+        {.name = "frame.dofFarLayer", .view = dofFarLayer_},
+        {.name = "frame.dofLinear", .sampler = backdropSampler_},
+    };
 }
 
 const wgpu::BindGroup& Renderer::materialGroup(PipelineId pipeline, uint32_t textureSet) {
@@ -934,28 +717,26 @@ const wgpu::BindGroup& Renderer::materialGroup(PipelineId pipeline, uint32_t tex
     if (auto found = materialGroups_.find(key); found != materialGroups_.end()) {
         return found->second;
     }
-    static const std::array<std::string, MaterialTextures::SlotCount> slotNames{
-        "baseColorMap", "metallicRoughnessMap", "normalMap", "occlusionMap", "emissiveMap"};
+    static constexpr std::array<const char*, MaterialTextures::SlotCount> kMaps{
+        "material.baseColorMap", "material.metallicRoughnessMap", "material.normalMap",
+        "material.occlusionMap", "material.emissiveMap"};
+    static constexpr std::array<const char*, MaterialTextures::SlotCount> kSamplers{
+        "material.baseColorSampler", "material.metallicRoughnessSampler",
+        "material.normalSampler", "material.occlusionSampler", "material.emissiveSampler"};
     const MaterialTextures& textures = scene_.textureSets[textureSet];
-    const ResourceLookup lookup = [&](const std::string& name) {
-        Resource resource;
-        if (name == "material") {
-            resource.buffer = materialUniformBuffer_;
-            resource.offset = kPushStride * textureSet;
-            resource.size   = sizeof(MaterialUniforms);
-            return resource;
-        }
-        for (uint32_t slot = 0; slot < MaterialTextures::SlotCount; ++slot) {
-            if (name == slotNames[slot] + "_texture") resource.view = setViews_[textureSet][slot];
-            if (name == slotNames[slot] + "_sampler") {
-                resource.sampler = textureSamplers_[std::min<size_t>(
-                    textures.slots[slot].sampler, textureSamplers_.size() - 1)];
-            }
-        }
-        return resource;
-    };
-    return materialGroups_
-        .emplace(key, makeBindGroup(pipelines_[pipeline], 1, lookup, "material"))
+    std::vector<sfx::wgpu::Resource> resources;
+    resources.push_back({.name   = "material.uniforms",
+                         .buffer = materialUniformBuffer_,
+                         .offset = kPushStride * textureSet,
+                         .size   = sizeof(MaterialUniforms)});
+    for (uint32_t slot = 0; slot < MaterialTextures::SlotCount; ++slot) {
+        resources.push_back({.name = kMaps[slot], .view = setViews_[textureSet][slot]});
+        resources.push_back(
+            {.name    = kSamplers[slot],
+             .sampler = textureSamplers_[std::min<size_t>(textures.slots[slot].sampler,
+                                                          textureSamplers_.size() - 1)]});
+    }
+    return materialGroups_.emplace(key, makeBindGroup(pipeline, 1, resources, "material"))
         .first->second;
 }
 
@@ -1020,9 +801,10 @@ void Renderer::createSizeDependents() {
         dofFarLayer_   = make(dofHalf_, kHdrFormat, "dof far");
     }
 
-    const ResourceLookup lookup = [this](const std::string& key) { return sceneResource(key); };
+    const std::vector<sfx::wgpu::Resource> resources = frameResources();
     for (uint32_t id = kScene; id < kPipelineCount; ++id) {
-        sceneGroups_[id] = pipelines_[id] ? makeBindGroup(pipelines_[id], 0, lookup, "scene")
+        sceneGroups_[id] = pipelines_[id] ? makeBindGroup(static_cast<PipelineId>(id), 0,
+                                                          resources, "frame")
                                           : nullptr;
     }
 }
@@ -1049,7 +831,9 @@ void Renderer::initUiBackend() {
 
 std::vector<std::string> Renderer::shaderTechniques() const {
     std::vector<std::string> names;
-    for (const auto& [entry, module] : modules_) names.push_back(entry);
+    for (const sfx::TechniqueRec& technique : effect_->package().techniques()) {
+        names.emplace_back(effect_->package().str(technique.name));
+    }
     return names;
 }
 
@@ -1281,12 +1065,12 @@ void Renderer::recordShadowPass(const wgpu::CommandEncoder& encoder) {
         if (config_.shadowLightCount > 0) {
             pass.SetIndexBuffer(indexBuffer_, wgpu::IndexFormat::Uint32);
             pass.SetPipeline(pipelines_[kShadow].handle);
-            pass.SetBindGroup(0, shadowGroups_[view]);
+            bindShadowGroups(pass, kShadow, view);
             recordOpaque(pass, kPipelineCount);
 
             if (pipelines_[kShadowXmit] && !scene_.transparentShadowBatches.empty()) {
                 pass.SetPipeline(pipelines_[kShadowXmit].handle);
-                pass.SetBindGroup(0, xmitGroups_[view]);
+                bindShadowGroups(pass, kShadowXmit, view);
                 pass.SetVertexBuffer(0, vertexBuffer_);
                 pass.SetVertexBuffer(1, transparentShadowInstanceBuffer_);
                 for (const DrawBatch& batch : scene_.transparentShadowBatches) {

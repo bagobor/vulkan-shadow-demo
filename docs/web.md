@@ -42,14 +42,22 @@ native build uses; Sponza is about 50 MB.
 - Loading another scene reloads the page, so its models can download first.
 
 Everything else is the same code: the scene loader, camera, picking, ImGui
-panel and the shaders, which slangc compiles to WGSL per entry point.
+panel and the shaders. sfxc cooks `vsd.slang` into a WGSL package
+(`vsd_web.sfxpkg`), as the native build cooks it to SPIR-V, and the WebGPU
+renderer makes its pipelines and bind groups from it with
+[slang-effects](https://github.com/bagobor/slang-effects)' `sfx_wgpu`: blend,
+depth and culling come from the shader's passes, bind group layouts from the
+bindings each pass reads, and bind groups are filled by binding name.
 [`src/web/`](../src/web) holds the WebGPU renderer, which keeps the public
 interface of `src/renderer.hpp` so `App` builds against either one.
 
 ## Building it
 
-You need [Emscripten](https://emscripten.org/) 7.0 or later and Ninja. CMake
-finds or downloads slangc for the build machine.
+You need [Emscripten](https://emscripten.org/) 7.0 or later, Ninja and a C++20
+compiler for the build machine: the build compiles sfxc for it on the way,
+and sfxc downloads the pinned Slang SDK. `-DSFXC_EXE=<path>` uses an sfxc
+already built instead, and `-DFETCHCONTENT_SOURCE_DIR_SLANG_EFFECTS=<dir>` a
+local slang-effects checkout.
 
 ```bash
 emcmake cmake -S web -B build-web -G Ninja
