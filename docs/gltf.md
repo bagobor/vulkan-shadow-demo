@@ -150,7 +150,7 @@ free:
   The four watches come to 31 opaque draws rather than 52, and the scene 32
   rather than 53 once its ground plane is counted. Splitting too little is the
   dangerous direction — it binds another placement's maps the moment anything
-  switches — so it is the direction `ctest` checks hardest.
+  switches — so it is the direction the library's tests check hardest.
 
 The same reasoning decides the refraction and frosted-caster passes, which are
 also built once: they ask `SceneData::hasFrostedSurface()`, which looks at every
@@ -162,7 +162,7 @@ had done to it — the values come from the file, not from what was last edited.
 Editing after a switch works exactly as before; it is only that switching away
 and back is a reload rather than an undo.
 
-`tests/variant_check.cpp` covers the parts of a switch that fail quietly — that
+[vsd-render](https://github.com/bagobor/vsd-render)'s `tests/variant_check.cpp` covers the parts of a switch that fail quietly — that
 the arrays keep their shape across one, that it leaves the shadow-pass copy of a
 transparent surface holding the same bytes as the scene-pass copy, that the grid
 flag survives, that two placements on different variants never share a
@@ -172,8 +172,8 @@ through — not only in the one the scene was built in, which is the state a
 build-time check would agree with by construction. That those same two copies
 stay in step across a
 *frame* rather than across a switch — the other side of the invariant, and the
-one animation can break — is `tests/shadow_twin_check.cpp`. Both run under
-`ctest`.
+one animation can break — is `tests/shadow_twin_check.cpp`, beside it. Both run
+under that repository's `ctest`.
 
 ## Textures
 

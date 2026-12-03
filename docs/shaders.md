@@ -38,7 +38,7 @@ what a depth-only pass wants.
 user-defined attribute mechanism that reaches SPIR-V or its reflection JSON
 (verified: `-reflection-json` emits entry point *name and stage only*, with no
 attribute fields anywhere, and `[[technique(...)]]` is reported as an unknown
-attribute). So `cmake/ExtractTechniques.cmake` reads the annotations from the
+attribute). So vsd-render's `cmake/ExtractTechniques.cmake` reads the annotations from the
 source at build time and writes a `<module>.techniques` manifest beside the
 `.spv`:
 
@@ -113,7 +113,7 @@ new texture needs no matching edit in the renderer. When it reads something the
 renderer never declared, it fails at load with the location named:
 
 ```
-error: entry point 'sceneVertexMain' in build/shaders/demo.spv reads vertex
+error: entry point 'sceneVertexMain' in build/shaders/vsd.spv reads vertex
 input location 7, which the renderer's attribute table does not declare
 ```
 
@@ -142,7 +142,7 @@ targets) would become named built-ins inside it rather than disappearing.
   at 2) so each pipeline layout declares only what its own entry points touch.
 - Referencing `SV_ViewID` makes the module declare `OpCapability MultiView`,
   which is invalid on a device without that feature — so the same source is
-  compiled a second time with `-DVSD_NO_MULTIVIEW` as `demo_single.spv`, and the
+  compiled a second time with `-DVSD_NO_MULTIVIEW` as `vsd_single.spv`, and the
   renderer loads whichever variant the device can accept.
 - `SamplerCube` is Slang's combined texture+sampler type, which maps to the
   `VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER` binding the renderer creates.

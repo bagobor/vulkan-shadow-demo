@@ -123,7 +123,7 @@ can never be its own occluder in that channel.
 
 Nothing shipped is both animated and transparent, so the artefact is invisible
 today and a test is the only thing that would catch it;
-`tests/shadow_twin_check.cpp` is that test.
+[vsd-render](https://github.com/bagobor/vsd-render)'s `tests/shadow_twin_check.cpp` is that test.
 
 The dirty flag is one `bool` **per frame in flight**, not a countdown, and it
 starts `true`. Both halves matter. `drawFrame` returns early on an out-of-date

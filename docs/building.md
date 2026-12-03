@@ -37,6 +37,16 @@ sudo apt install cmake build-essential libglfw3-dev libglm-dev vulkan-tools libv
 Pin a different Slang release with `-DSLANG_VERSION=...`, or point the build at
 an existing install with `-DSLANGC_EXE=/path/to/slangc`.
 
+The renderer itself is [vsd-render](https://github.com/bagobor/vsd-render),
+fetched at the commit pinned in `cmake/VsdRender.cmake`. To build against a
+local checkout instead, for changing the renderer and the demo together:
+
+```bash
+cmake -S . -B build -DFETCHCONTENT_SOURCE_DIR_VSD_RENDER=../vsd-render
+```
+
+The library's tests (`ctest`) live and run in that repository.
+
 ## Build and run
 
 ```bash
