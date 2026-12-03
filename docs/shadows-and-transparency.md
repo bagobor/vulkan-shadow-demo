@@ -71,7 +71,7 @@ things fall out of that:
 - **No extra sample.** The 20-tap PCF loop already fetches that texel;
   transmittance rides along in `.gba` for no extra bandwidth.
 
-**What the tint actually is.** `surfaceTransmittance()` in `demo.slang` is the
+**What the tint actually is.** `surfaceTransmittance()` in `vsd.slang` is the
 single definition, called by the caster and the receiver both:
 
 ```hlsl

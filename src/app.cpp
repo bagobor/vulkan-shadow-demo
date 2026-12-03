@@ -1,7 +1,8 @@
 #include "app.hpp"
 
-#include "picking.hpp"
-#include "scene_file.hpp"
+#include "vsd/imgui_properties.hpp"
+#include "vsd/picking.hpp"
+#include "vsd/scene_file.hpp"
 
 #include <imgui.h>
 #include <backends/imgui_impl_glfw.h>
@@ -231,6 +232,64 @@ void App::initUi() {
 #endif
 }
 
+void App::startUiBackend() {
+#ifdef __EMSCRIPTEN__
+    // The WebGPU renderer starts its own backend.
+#else
+    if (!config_.ui) return;
+
+    ImGui_ImplVulkan_InitInfo info{};
+    info.ApiVersion     = VK_API_VERSION_1_1;
+    info.Instance       = device_->instance();
+    info.PhysicalDevice = device_->physicalDevice();
+    info.Device         = device_->handle();
+    info.QueueFamily    = device_->graphicsFamily();
+    info.Queue          = device_->graphicsQueue();
+    // Let the backend own a pool sized for its own textures rather than
+    // widening the renderer's, whose sizes are reflected from the shader.
+    info.DescriptorPoolSize = 8;
+    info.MinImageCount      = swapchain_->imageCount();
+    info.ImageCount         = swapchain_->imageCount();
+    // The overlay pass is single-sampled: the scene's MSAA has already been
+    // resolved and tonemapped by the time it runs, so the UI is not itself
+    // tonemapped.
+    info.PipelineInfoMain.RenderPass  = renderer_->overlayRenderPass();
+    info.PipelineInfoMain.Subpass     = 0;
+    info.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+    info.CheckVkResultFn = [](VkResult result) { VK_CHECK(result); };
+
+    uiBackendReady_ = ImGui_ImplVulkan_Init(&info);
+    if (!uiBackendReady_) {
+        std::cerr << "note: Dear ImGui's Vulkan backend failed to start, "
+                     "continuing without the panel\n";
+        return;
+    }
+    renderer_->setOverlay([](VkCommandBuffer cmd) {
+        if (ImDrawData* drawData = ImGui::GetDrawData()) {
+            ImGui_ImplVulkan_RenderDrawData(drawData, cmd);
+        }
+    });
+#endif
+}
+
+void App::stopUiBackend() {
+#ifndef __EMSCRIPTEN__
+    if (!uiBackendReady_) return;
+    // Before anything it drew with goes away - and before the ImGui context.
+    if (renderer_) renderer_->setOverlay({});
+    ImGui_ImplVulkan_Shutdown();
+    uiBackendReady_ = false;
+#endif
+}
+
+bool App::uiActive() const {
+#ifdef __EMSCRIPTEN__
+    return renderer_->usesUi();
+#else
+    return uiBackendReady_;
+#endif
+}
+
 void App::loadScene(const std::string& nameOrPath) {
     // Everything that can fail happens first, while the old renderer is still
     // standing: a typo in a scene file should be a message, not a black window.
@@ -252,6 +311,7 @@ void App::loadScene(const std::string& nameOrPath) {
     // scene means a new renderer rather than a buffer refill.
     if (renderer_) {
         device_->waitIdle();
+        stopUiBackend();
         renderer_.reset();
     }
 
@@ -271,6 +331,7 @@ void App::loadScene(const std::string& nameOrPath) {
         }
         return VkExtent2D{static_cast<uint32_t>(w), static_cast<uint32_t>(h)};
                                            });
+    startUiBackend();
 
     sceneLabel_ = std::filesystem::path(path).stem().string();
     // A pinned clock survives a scene reload; a running one restarts.
@@ -336,7 +397,7 @@ void App::loadScene(const std::string& nameOrPath) {
                       ? "  " + std::to_string(renderer_->animationDuration()) + "s of glTF animation"
                       : "  none")
               << "\n"
-              << "UI:       " << (renderer_->usesUi() ? "ImGui panel active" : "off")
+              << "UI:       " << (uiActive() ? "ImGui panel active" : "off")
               << "\n"
               << "DoF:      " << dofBanner() << "\n"
               << "Controls: WASD/QE move, hold RMB to look, Shift boost,\n"
@@ -346,8 +407,10 @@ void App::loadScene(const std::string& nameOrPath) {
 }
 
 App::~App() {
-    // Renderer must die before the swapchain and device - and its ImGui Vulkan
-    // backend before the context that backend belongs to.
+    // Renderer must die before the swapchain and device - and the ImGui Vulkan
+    // backend drawing through it before the context that backend belongs to.
+    if (device_) device_->waitIdle();
+    stopUiBackend();
     renderer_.reset();
     if (config_.ui && ImGui::GetCurrentContext()) {
         ImGui_ImplGlfw_Shutdown();
@@ -409,7 +472,7 @@ void App::keyCallback(GLFWwindow* window, int key, int /*scancode*/, int action,
         case GLFW_KEY_F1:     app->uiVisible_ = !app->uiVisible_; break;
         case GLFW_KEY_F:
             // Typing an "f" into a panel field is not a request to refocus.
-            if (app->renderer_->usesUi() && ImGui::GetIO().WantTextInput) break;
+            if (app->uiActive() && ImGui::GetIO().WantTextInput) break;
             app->focusCentreRequested_ = true;
             break;
         default: break;
@@ -722,55 +785,34 @@ void App::updateFocus(float delta, int frameIndex) {
 }
 
 void App::drawMaterialControls(uint32_t materialIndex, const SceneMaterial& entry) {
-    Material edited  = entry.material;
-    bool     changed = false;
+    Material edited = entry.material;
 
     // Leave room for the longest label; the nodes are indented, so the default
     // 65% split clips "Transparency".
     ImGui::PushItemWidth(-104.0f);
 
-    // Linear colour, like the ambient picker above and unlike an sRGB one:
-    // what is edited is what reaches the shader. No _HDR, because albedo is
-    // bounded in a way ambient radiance is not.
-    changed |= ImGui::ColorEdit3("Albedo", &edited.color.x, ImGuiColorEditFlags_Float);
-    changed |= ImGui::SliderFloat("Metallic", &edited.metallic, 0.0f, 1.0f, "%.3f");
-
-    changed |= ImGui::SliderFloat("Roughness", &edited.roughness, 0.02f, 1.0f, "%.3f");
-    ImGui::SetItemTooltip(
-        "Floored at 0.02 on the way to the instance, and again at 0.03 in the shader:\n"
-        "a perfect mirror makes the specular lobe a division by zero.");
-
+    // Every widget, its range and its tooltip come from Material's property
+    // description (vsd-render's src/vsd/properties.cpp). Transparency is fixed=1, so
+    // lockFixed greys it out with the reason; frost needs the two reasons only
+    // this run knows.
+    //
     // Frosting is only ever read by two things, and both are latched at
     // construction from the scene's authored blur and the command line. Showing
     // the slider greyed with a reason beats hiding it and leaving the panel
     // quietly incomplete.
-    const bool blurRead = renderer_->usesRefraction() || renderer_->usesShadowSoftening();
+    const bool blurRead  = renderer_->usesRefraction() || renderer_->usesShadowSoftening();
     const bool frostLive = entry.transparent && blurRead;
-    ImGui::BeginDisabled(!frostLive);
-    changed |= ImGui::SliderFloat("Frost", &edited.blur, 0.0f, 1.0f, "%.3f");
-    ImGui::EndDisabled();
-    if (!frostLive && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-        if (!entry.transparent) {
-            ImGui::SetTooltip("Frosting scatters the view through a surface, so it means\n"
-                              "nothing on an opaque one.");
-        } else {
-            ImGui::SetTooltip("Nothing in this run reads blur: neither see-through blur\n"
-                              "nor softened transparent shadows is active.");
-        }
-    }
-
-    // Permanently disabled. isTransparent() decides which instance array a
-    // surface lives in, how it is batched, and whether a shadow transmittance
-    // pass was built at all - none of which can change between frames.
-    float transparency = edited.transparency;
-    ImGui::BeginDisabled(true);
-    ImGui::SliderFloat("Transparency", &transparency, 0.0f, 1.0f, "%.3f");
-    ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-        ImGui::SetTooltip("Fixed at load. Transparency decides which instance array a\n"
-                          "surface lives in, how draws are batched, and whether a shadow\n"
-                          "transmittance pass exists in this run at all.");
-    }
+    vsd::ui::PropertyEditOptions options;
+    options.lockFixed      = true;
+    options.disabledReason = [&](const props::property& p) -> const char* {
+        if (p.name != "blur" || frostLive) return nullptr;
+        return entry.transparent
+                   ? "Nothing in this run reads blur: neither see-through blur\n"
+                     "nor softened transparent shadows is active."
+                   : "Frosting scatters the view through a surface, so it means\n"
+                     "nothing on an opaque one.";
+    };
+    const bool changed = vsd::ui::editProperties(edited, options);
 
     ImGui::PopItemWidth();
 
@@ -999,7 +1041,7 @@ bool App::frame() {
             dof_.enabled = !dof_.enabled;
         }
 
-        if (renderer_->usesUi()) {
+        if (uiActive()) {
 #ifdef __EMSCRIPTEN__
             ImGui_ImplWGPU_NewFrame();
 #else
@@ -1082,6 +1124,15 @@ void App::reportStats() {
             std::printf("  total        %7.3f ms\n",
                         timings.shadowMs + timings.sceneMs + timings.dofMs);
         }
+#ifndef __EMSCRIPTEN__
+        // The WebGPU renderer draws everything; only the Vulkan one culls.
+        const Renderer::CullStats& cull = renderer_->cullStats();
+        std::printf("\nFrustum culling (%s), last frame, in instances:\n"
+                    "  camera       %u drawn, %u culled\n"
+                    "  shadows      %u drawn, %u culled (summed over shadow passes)\n",
+                    config_.frustumCulling ? "on" : "off", cull.cameraDrawn, cull.cameraCulled,
+                    cull.shadowDrawn, cull.shadowCulled);
+#endif
         if (steadyFrames_ > 0) {
             const double ms =
                 std::chrono::duration<double, std::milli>(steadyEnd - steadyStart_).count();

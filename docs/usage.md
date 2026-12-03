@@ -39,6 +39,9 @@ moves the focus.
                      (default: all). Past 5, multiview's 32-bit view mask is full
                      and the shadow pass falls back to a pass per cube face
 --no-multiview       render the 6 shadow faces in 6 passes, not 1
+--no-culling         draw every instance, not only those the camera or a
+                     shadow face can see (frustum culling never changes pixels;
+                     --stats reports how many draws it saved)
 --no-transparent-shadows  transparent objects cast no shadow at all
 --no-shadow-softening     frosted materials cast sharp-edged shadows
 --frost-radius N     scatter width at full frosting, in shadow texels (default 40;
@@ -70,8 +73,13 @@ moves the focus.
                      times, so the GPU stays saturated; --stats divides by N
                      (see docs/performance.md)
 --no-vsync           prefer IMMEDIATE present mode
---validation         force validation layers on
+--validation         force validation layers on (with synchronization checks)
 --no-validation      force validation layers off
+--no-sync-validation validation without the synchronization checks
+--gpu-validation     add GPU-assisted validation (implies --validation; not
+                     through MoltenVK, where it is skipped with a warning)
+--strict-validation  validation on, print the error count on exit, and exit 1
+                     if the layer reported any error or could not be loaded
 --frames N           render N frames then exit (fixed 60Hz timestep)
 --screenshot FILE    write the final frame as a 24-bit BMP
 ```
@@ -82,8 +90,11 @@ a fixed timestep *and* ignores keyboard/mouse input (other than Escape), so
 keypress landing on the window cannot perturb the capture. That combination also doubles as a non-interactive smoke test:
 
 ```bash
-./build/vulkan_shadow_demo --validation --frames 60 --screenshot out.bmp
+./build/vulkan_shadow_demo --strict-validation --frames 60 --screenshot out.bmp
 ```
+
+On macOS the loader finds the Homebrew layer's manifest but not its library;
+add `DYLD_LIBRARY_PATH=/opt/homebrew/lib` in front.
 
 ## Camera
 

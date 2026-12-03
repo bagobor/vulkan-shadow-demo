@@ -2,9 +2,12 @@
 
 Dear ImGui draws into the **tonemap pass, after the curve**, so the UI is not
 itself tonemapped or exposed — a slider does not change colour as you drag the
-exposure it controls. Its Vulkan backend is compiled against that render pass,
-so the renderer owns it and it lives and dies with the renderer; the context and
-the GLFW half live in `App` and outlive any one renderer.
+exposure it controls. The renderer library knows nothing of ImGui: it offers
+an overlay hook, `Renderer::setOverlay`, called inside that pass, and exposes the
+pass as `overlayRenderPass()`. `App` initialises ImGui's Vulkan backend against
+that pass and installs a callback that records the draw data. The backend lives
+and dies with each renderer (`App::startUiBackend` / `stopUiBackend`); the
+context and the GLFW half outlive any one renderer.
 
 Ambient colour, ambient intensity and exposure moved out of compile-time
 constants into `FrameContext`, alongside the light state — they are decided
@@ -22,7 +25,7 @@ and pretending otherwise would be the bug. Two things make that safe:
   stderr, with the current scene still on screen. Verified by loading a name
   that does not exist mid-run: it reports the failure and the next load succeeds.
 - The Load button only records what was asked for; the swap happens **between
-  frames**. Destroying the renderer also shuts down ImGui's Vulkan backend, and
+  frames**. Replacing the renderer also shuts down ImGui's Vulkan backend, and
   doing that inside an ImGui frame the backend is already recording into is the
   obvious way to get a crash.
 
@@ -120,7 +123,7 @@ can never be its own occluder in that channel.
 
 Nothing shipped is both animated and transparent, so the artefact is invisible
 today and a test is the only thing that would catch it;
-`tests/shadow_twin_check.cpp` is that test.
+[vsd-render](https://github.com/bagobor/vsd-render)'s `tests/shadow_twin_check.cpp` is that test.
 
 The dirty flag is one `bool` **per frame in flight**, not a countdown, and it
 starts `true`. Both halves matter. `drawFrame` returns early on an out-of-date

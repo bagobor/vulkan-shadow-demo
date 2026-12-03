@@ -67,7 +67,7 @@ renormalised to the same total, so the shape changes but the energy does not:
 an isolated highlight carries the same light as a disc to within 2.3% for
 three to nine blades. Five blades put a vertex at 12 o'clock. The table is
 rebuilt only when blades, rotation or roundness change, and
-`tests/dof_lens_check.cpp` checks on the CPU that every ring keeps its
+[vsd-render](https://github.com/bagobor/vsd-render)'s `tests/dof_lens_check.cpp` checks on the CPU that every ring keeps its
 weight, that the near gather's weights sum to one, and which way the shape
 points.
 

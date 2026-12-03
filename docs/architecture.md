@@ -6,38 +6,14 @@
 assets/scenes/*.json  scene definitions: materials, objects, scatter blocks
                       (default, frosted, materials, models, textured,
                       transparency, variants)
-src/scene.*           primitive meshes, material/instance types, packing
-src/scene_file.*      JSON parsing and validation
-src/gltf_loader.*     glTF 2.0 parsing: geometry, materials, texture sets
-src/gltf_animation.*  node hierarchies and TRS animation sampling
-src/texture_loader.*  image decoding (stb_image), data URIs, percent-decoding
-shaders/demo.slang    all techniques, each entry point tagged with
-                      [[technique(...)]]; one may serve several
-cmake/ExtractTechniques.cmake
-                      extracts those annotations into a .techniques manifest
-                      and validates every [[...]] attribute
-src/shader_catalog.*  reads the manifest for membership, and the module
-                      itself for which entry points exist and their stages
-src/device.*          instance, physical/logical device, queues, allocation helpers
-src/swapchain.*       surface format/present mode selection, (re)creation
-src/scene.*           unit cube mesh, random box instances, vertex input layout
-src/camera.*          auto-orbit + free-fly camera
-src/dof_lens.hpp      thin-lens maths and the bokeh tap tables, shared by the
-                      app, the renderer and tests/dof_lens_check.cpp
-src/picking.*         camera ray, mesh AABB reject, Moller-Trumbore raycast
-src/renderer.*        render passes, shadow cubemap, pipelines, frame submission
-src/app.*             window, input, light animation, focus, main loop
-tests/dof_lens_check.cpp
-                      CPU checks of the lens model and tap tables (ctest)
-tests/animation_check.cpp
-                      CPU checks that malformed keyframe times are refused
-                      and that sampling stays inside its arrays (ctest)
-tests/variant_check.cpp
-                      CPU checks of a KHR_materials_variants switch (ctest)
-tests/shadow_twin_check.cpp
-                      CPU checks that a transparent instance and its
-                      shadow-pass twin are published from one animation
-                      state (ctest)
+cmake/VsdRender.cmake the renderer library, target vsd::render, fetched from
+                      github.com/bagobor/vsd-render at a pinned commit: its
+                      sources, the Slang shader (shaders/vsd.slang), the
+                      technique manifests and the CPU tests all live there
+src/app.*             the demo: window, input, ImGui panel, light animation,
+                      focus, main loop
+src/main.cpp          the demo's command line
+src/web/              the browser build (WebGPU), docs/web.md
 docs/*.md             topic notes (this file and its siblings), plus
                       *-design.md iterations for the picker and depth of field
 ```

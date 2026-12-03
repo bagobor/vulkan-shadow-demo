@@ -9,8 +9,8 @@
 // and constructs App from the callback. Device then just wraps what is
 // already there.
 
-#include "config.hpp"
-#include "vk_common.hpp"
+#include "vsd/config.hpp"
+#include "vsd/vk_common.hpp"
 
 #include <webgpu/webgpu_cpp.h>
 
