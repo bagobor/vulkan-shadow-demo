@@ -55,9 +55,9 @@ interface of `src/renderer.hpp` so `App` builds against either one.
 
 You need [Emscripten](https://emscripten.org/) 7.0 or later, Ninja and a C++20
 compiler for the build machine: the build compiles sfxc for it on the way,
-and sfxc downloads the pinned Slang SDK. `-DSFXC_EXE=<path>` uses an sfxc
-already built instead, and `-DFETCHCONTENT_SOURCE_DIR_SLANG_EFFECTS=<dir>` a
-local slang-effects checkout.
+and sfxc downloads the Slang release vsd-render pins for the native build.
+`-DSFXC_EXE=<path>` uses an sfxc already built instead, and
+`-DFETCHCONTENT_SOURCE_DIR_SLANG_EFFECTS=<dir>` a local slang-effects checkout.
 
 ```bash
 emcmake cmake -S web -B build-web -G Ninja

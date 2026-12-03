@@ -2,10 +2,10 @@
 #
 #   emcmake cmake -S web -B build-web -G Ninja
 #   cmake --build build-web
+#   scripts/serve-web.py            (add --https --lan for other devices)
 #
 # It builds sfxc for the build machine on the way (a separate host build of
 # slang-effects); -DSFXC_EXE=<path> uses one already built instead.
-#   scripts/serve-web.py            (add --https --lan for other devices)
 #
 # The output in build-web/site is a static page: index.html, demo.js,
 # demo.wasm and demo.data (scene files, the committed model and the shader
@@ -91,6 +91,14 @@ else()
     if(DEFINED SLANG_ROOT)
         list(APPEND VSD_SFXC_ARGS -DSLANG_ROOT=${SLANG_ROOT})
     endif()
+    # The Slang release the native build cooks with (vsd-render's pin), so the
+    # web shaders come from the same compiler; slang-effects has a pin of its own.
+    file(STRINGS "${VSD_LIB}/cmake/Slang.cmake" VSD_SLANG_PIN
+         REGEX "^set\\(SLANG_VERSION \"[^\"]+\"")
+    if(NOT VSD_SLANG_PIN MATCHES "\"([^\"]+)\"")
+        message(FATAL_ERROR "No SLANG_VERSION in ${VSD_LIB}/cmake/Slang.cmake")
+    endif()
+    list(APPEND VSD_SFXC_ARGS -DSLANG_VERSION=${CMAKE_MATCH_1})
     # No toolchain file: this one is not cross compiled.
     ExternalProject_Add(sfxc_host
         SOURCE_DIR "${slang_effects_SOURCE_DIR}"
@@ -100,7 +108,9 @@ else()
         INSTALL_COMMAND ""
         BUILD_BYPRODUCTS "${VSD_SFXC}"
         BUILD_ALWAYS TRUE)
-    set(VSD_SFXC_DEPENDS sfxc_host)
+    # The target orders the builds; the file re-cooks when sfxc changes (an
+    # ExternalProject target alone gives no file dependency).
+    set(VSD_SFXC_DEPENDS sfxc_host "${VSD_SFXC}")
 endif()
 
 # ------------------------------------------------------ shaders -> a package

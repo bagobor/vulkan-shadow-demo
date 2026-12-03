@@ -308,8 +308,12 @@ Renderer::Renderer(const Device& device, Swapchain& swapchain, const Config& con
         "input.color",         "input.surface",       "input.blur",
         "input.uv"};
     for (const VkVertexInputAttributeDescription& a : allVertexAttributeDescriptions()) {
+        if (a.location >= kInputNames.size()) {
+            throw std::runtime_error("web renderer: no vsd.slang input name for vertex location " +
+                                     std::to_string(a.location) + " (kInputNames)");
+        }
         sfx::wgpu::VertexAttribute attribute;
-        attribute.name   = kInputNames.at(a.location);
+        attribute.name   = kInputNames[a.location];
         attribute.buffer = a.binding;
         attribute.offset = a.offset;
         attribute.format = toVertexFormat(a.format);
