@@ -18,7 +18,7 @@ namespace vsd {
 namespace {
 
 // The same cube face order and up vectors as the Vulkan renderer. The face
-// matrices are not Y-flipped here either: demo.slang's toTargetClip() flips
+// matrices are not Y-flipped here either: vsd.slang's toTargetClip() flips
 // every clip position under VSD_WEB, which puts each texel exactly where it
 // lands in Vulkan, so the cube is sampled with the same directions.
 struct CubeFace {

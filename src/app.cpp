@@ -792,7 +792,7 @@ void App::drawMaterialControls(uint32_t materialIndex, const SceneMaterial& entr
     ImGui::PushItemWidth(-104.0f);
 
     // Every widget, its range and its tooltip come from Material's property
-    // description (src/vsd/properties.cpp). Transparency is fixed=1, so
+    // description (vsd-render's src/vsd/properties.cpp). Transparency is fixed=1, so
     // lockFixed greys it out with the reason; frost needs the two reasons only
     // this run knows.
     //
@@ -1124,6 +1124,15 @@ void App::reportStats() {
             std::printf("  total        %7.3f ms\n",
                         timings.shadowMs + timings.sceneMs + timings.dofMs);
         }
+#ifndef __EMSCRIPTEN__
+        // The WebGPU renderer draws everything; only the Vulkan one culls.
+        const Renderer::CullStats& cull = renderer_->cullStats();
+        std::printf("\nFrustum culling (%s), last frame, in instances:\n"
+                    "  camera       %u drawn, %u culled\n"
+                    "  shadows      %u drawn, %u culled (summed over shadow passes)\n",
+                    config_.frustumCulling ? "on" : "off", cull.cameraDrawn, cull.cameraCulled,
+                    cull.shadowDrawn, cull.shadowCulled);
+#endif
         if (steadyFrames_ > 0) {
             const double ms =
                 std::chrono::duration<double, std::milli>(steadyEnd - steadyStart_).count();

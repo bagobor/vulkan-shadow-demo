@@ -4,7 +4,7 @@
 // src/renderer.hpp, drawing the same frame through WebGPU. App compiles
 // against either one unchanged. Only compiled by web/CMakeLists.txt.
 //
-// What carries over unchanged: the shaders (demo.slang, compiled to WGSL per
+// What carries over unchanged: the shaders (vsd.slang, compiled to WGSL per
 // entry point), the uniform blocks in frame_types.hpp, the scene and its
 // instance arrays, and the pass order - shadow cube, scene, refraction, depth
 // of field, tonemap. What does not exist here: multiview (one pass per cube

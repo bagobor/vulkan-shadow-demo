@@ -31,6 +31,11 @@ public:
     // budget is spent. In the browser it hands frame() to the page's
     // animation loop and returns at once; the App then lives as long as the page.
     void run();
+#ifndef __EMSCRIPTEN__
+    // What the Vulkan validation layer made of the run (Config::validation).
+    bool     validationActive() const { return device_ && device_->validationActive(); }
+    uint32_t validationErrorCount() const { return device_ ? device_->validationErrorCount() : 0; }
+#endif
 
 private:
     using Clock = std::chrono::steady_clock;

@@ -25,8 +25,18 @@ endif()
 
 set(VSD_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
 include(FetchContent)
-include(${VSD_ROOT}/cmake/Dependencies.cmake)
-include(${VSD_ROOT}/cmake/Slang.cmake)
+
+# The renderer's sources, at the commit the native build pins. Only the CPU
+# side (scene, glTF, picking, properties) and the shader are compiled here; the
+# SOURCE_SUBDIR names a folder with no CMakeLists.txt, so fetching it adds no
+# project - the library's own build needs find_package(Vulkan), which the web
+# has no loader for.
+set(VSD_RENDER_FETCH_OPTIONS SOURCE_SUBDIR source-only)
+include(${VSD_ROOT}/cmake/VsdRender.cmake)
+FetchContent_MakeAvailable(vsd_render)
+set(VSD_LIB "${vsd_render_SOURCE_DIR}")
+include(${VSD_LIB}/cmake/Dependencies.cmake)
+include(${VSD_LIB}/cmake/Slang.cmake)
 
 # The shared headers are written against Vulkan's types (VkExtent2D, VkFormat,
 # the vertex attribute table), never its functions, so the headers alone do.
@@ -69,7 +79,7 @@ set(VSD_WGSL_ENTRIES
 set(VSD_SITE_DIR "${CMAKE_CURRENT_BINARY_DIR}/site")
 set(VSD_WGSL_DIR "${CMAKE_CURRENT_BINARY_DIR}/wgsl")
 file(MAKE_DIRECTORY "${VSD_WGSL_DIR}" "${VSD_SITE_DIR}")
-set(VSD_SHADER_SOURCE "${VSD_ROOT}/shaders/demo.slang")
+set(VSD_SHADER_SOURCE "${VSD_LIB}/shaders/vsd.slang")
 set(VSD_WGSL_FILES "")
 foreach(entry IN LISTS VSD_WGSL_ENTRIES)
     set(out "${VSD_WGSL_DIR}/${entry}.wgsl")
@@ -89,20 +99,21 @@ add_custom_target(wgsl DEPENDS ${VSD_WGSL_FILES})
 add_executable(demo
     "${VSD_ROOT}/src/main.cpp"
     "${VSD_ROOT}/src/app.cpp"
-    "${VSD_ROOT}/src/vsd/camera.cpp"
-    "${VSD_ROOT}/src/vsd/picking.cpp"
-    "${VSD_ROOT}/src/vsd/scene.cpp"
-    "${VSD_ROOT}/src/vsd/scene_file.cpp"
-    "${VSD_ROOT}/src/vsd/gltf_loader.cpp"
-    "${VSD_ROOT}/src/vsd/gltf_animation.cpp"
-    "${VSD_ROOT}/src/vsd/texture_loader.cpp"
-    "${VSD_ROOT}/src/vsd/properties.cpp"
+    "${VSD_LIB}/src/vsd/camera.cpp"
+    "${VSD_LIB}/src/vsd/picking.cpp"
+    "${VSD_LIB}/src/vsd/scene.cpp"
+    "${VSD_LIB}/src/vsd/scene_file.cpp"
+    "${VSD_LIB}/src/vsd/gltf_loader.cpp"
+    "${VSD_LIB}/src/vsd/gltf_animation.cpp"
+    "${VSD_LIB}/src/vsd/texture_loader.cpp"
+    "${VSD_LIB}/src/vsd/properties.cpp"
     "${VSD_ROOT}/src/web/web_gpu.cpp"
     "${VSD_ROOT}/src/web/web_renderer.cpp")
 add_dependencies(demo wgsl)
-target_include_directories(demo PRIVATE "${VSD_ROOT}/src")
+target_include_directories(demo PRIVATE "${VSD_ROOT}/src" "${VSD_LIB}/src")
 target_link_libraries(demo PRIVATE
-    imgui_web Vulkan::Headers glm::glm props::props nlohmann_json::nlohmann_json cgltf stb_image)
+    imgui_web Vulkan::Headers glm::glm props::props nlohmann_json::nlohmann_json cgltf stb_image
+    meshoptimizer)
 # The page mounts the assets at /assets (see the --preload-file lines below).
 target_compile_definitions(demo PRIVATE ASSET_SOURCE_DIR="/assets")
 target_compile_options(demo PRIVATE ${VSD_PORTS} -fwasm-exceptions
