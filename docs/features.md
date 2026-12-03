@@ -59,7 +59,7 @@ What the demo shows, with a gallery of the bundled scenes.
   fallback on devices without the feature. Both paths produce bit-identical
   images.
 - **Every technique in one Slang file, declared by annotation.** Slang allows
-  any number of entry points per module, so `shaders/demo.slang` holds every
+  any number of entry points per module, so vsd-render's `shaders/vsd.slang` holds every
   stage of every pass and they share their vertex-input layout, instance
   transform and constants. Each entry point declares its membership with
   `[[technique("scene", "depth")]]`, and one entry point may serve several

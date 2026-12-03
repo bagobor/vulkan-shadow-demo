@@ -792,7 +792,7 @@ void App::drawMaterialControls(uint32_t materialIndex, const SceneMaterial& entr
     ImGui::PushItemWidth(-104.0f);
 
     // Every widget, its range and its tooltip come from Material's property
-    // description (src/vsd/properties.cpp). Transparency is fixed=1, so
+    // description (vsd-render's src/vsd/properties.cpp). Transparency is fixed=1, so
     // lockFixed greys it out with the reason; frost needs the two reasons only
     // this run knows.
     //
