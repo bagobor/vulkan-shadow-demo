@@ -4,8 +4,12 @@
 #   cmake --build build-web
 #   scripts/serve-web.py            (add --https --lan for other devices)
 #
+# It builds sfxc for the build machine on the way (a separate host build of
+# slang-effects); -DSFXC_EXE=<path> uses one already built instead.
+#
 # The output in build-web/site is a static page: index.html, demo.js,
-# demo.wasm and demo.data (scene files, the committed model and the WGSL).
+# demo.wasm and demo.data (scene files, the committed model and the shader
+# package).
 # The Khronos sample models are not packed in; the page downloads the ones a
 # scene places, from the same pinned upstream commit the native build uses.
 cmake_minimum_required(VERSION 3.20)
@@ -36,7 +40,6 @@ include(${VSD_ROOT}/cmake/VsdRender.cmake)
 FetchContent_MakeAvailable(vsd_render)
 set(VSD_LIB "${vsd_render_SOURCE_DIR}")
 include(${VSD_LIB}/cmake/Dependencies.cmake)
-include(${VSD_LIB}/cmake/Slang.cmake)
 
 # The shared headers are written against Vulkan's types (VkExtent2D, VkFormat,
 # the vertex attribute table), never its functions, so the headers alone do.
@@ -59,41 +62,77 @@ add_library(imgui_web STATIC
 target_include_directories(imgui_web PUBLIC "${imgui_SOURCE_DIR}" "${imgui_SOURCE_DIR}/backends")
 target_compile_options(imgui_web PUBLIC ${VSD_PORTS} -fwasm-exceptions)
 
-# ------------------------------------------------------------ shaders -> WGSL
-# One WGSL file per entry point: WGSL has no multi-entry modules with
-# per-entry resource sets the way SPIR-V does, and slangc's WGSL for one entry
-# declares only what that entry reaches. VSD_WEB flips clip-space y (WebGPU's
-# framebuffer is y-down where Vulkan's is y-up after its viewport) and drops
-# the extended gather the Vulkan build asks for.
-set(VSD_WGSL_ENTRIES
-    shadowVertexMain shadowFragmentMain
-    shadowXmitVertexMain shadowXmitFragmentMain
-    shadowXmitFrostVertexMain shadowXmitFrostFragmentMain
-    sceneVertexMain sceneFragmentMain
-    sceneRefractVertexMain sceneRefractFragmentMain
-    tonemapVertexMain tonemapFragmentMain
-    tonemapDofSingleMain tonemapDofMsMain
-    dofPrefilterSingleMain dofPrefilterMsMain
-    dofTileRowsMain dofTileMaxMain dofGatherMain dofFillMain)
+# ------------------------------------------------------ slang-effects (sfx_wgpu)
+# The package reader and sfx_wgpu, compiled to wasm here, and sfxc, compiled
+# for the build machine below: it runs at build time. Point both at a local
+# checkout with -DFETCHCONTENT_SOURCE_DIR_SLANG_EFFECTS=<dir>.
+set(SFX_BUILD_TESTS  OFF)
+set(SFX_BUILD_VK     OFF)
+set(SFX_BUILD_MTL    OFF)
+set(SFX_BUILD_COOKER OFF)
+set(SFX_BUILD_WGPU   ON)
+FetchContent_Declare(slang_effects
+    GIT_REPOSITORY https://github.com/bagobor/slang-effects.git
+    GIT_TAG        574f1d0feb093147521eeadf6940a18d8fb6ab6f)
+# The demo throws through sfx's frames: the same exception model everywhere.
+add_compile_options(-fwasm-exceptions)
+FetchContent_MakeAvailable(slang_effects)
 
+set(SFXC_EXE "" CACHE FILEPATH "A host sfxc to cook with; empty builds one")
+if(SFXC_EXE)
+    set(VSD_SFXC "${SFXC_EXE}")
+    set(VSD_SFXC_DEPENDS "${SFXC_EXE}")
+else()
+    include(ExternalProject)
+    set(VSD_SFXC_HOST_DIR "${CMAKE_CURRENT_BINARY_DIR}/sfxc-host")
+    set(VSD_SFXC "${VSD_SFXC_HOST_DIR}/sfxc${CMAKE_HOST_EXECUTABLE_SUFFIX}")
+    set(VSD_SFXC_ARGS -DCMAKE_BUILD_TYPE=Release -DSFX_BUILD_TESTS=OFF -DSFX_BUILD_VK=OFF
+                      -DSFX_BUILD_MTL=OFF -DSFX_BUILD_WGPU=OFF)
+    if(DEFINED SLANG_ROOT)
+        list(APPEND VSD_SFXC_ARGS -DSLANG_ROOT=${SLANG_ROOT})
+    endif()
+    # The Slang release the native build cooks with (vsd-render's pin), so the
+    # web shaders come from the same compiler; slang-effects has a pin of its own.
+    file(STRINGS "${VSD_LIB}/cmake/Slang.cmake" VSD_SLANG_PIN
+         REGEX "^set\\(SLANG_VERSION \"[^\"]+\"")
+    if(NOT VSD_SLANG_PIN MATCHES "\"([^\"]+)\"")
+        message(FATAL_ERROR "No SLANG_VERSION in ${VSD_LIB}/cmake/Slang.cmake")
+    endif()
+    list(APPEND VSD_SFXC_ARGS -DSLANG_VERSION=${CMAKE_MATCH_1})
+    # No toolchain file: this one is not cross compiled.
+    ExternalProject_Add(sfxc_host
+        SOURCE_DIR "${slang_effects_SOURCE_DIR}"
+        BINARY_DIR "${VSD_SFXC_HOST_DIR}"
+        CMAKE_ARGS ${VSD_SFXC_ARGS}
+        BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target sfxc
+        INSTALL_COMMAND ""
+        BUILD_BYPRODUCTS "${VSD_SFXC}"
+        BUILD_ALWAYS TRUE)
+    # The target orders the builds; the file re-cooks when sfxc changes (an
+    # ExternalProject target alone gives no file dependency).
+    set(VSD_SFXC_DEPENDS sfxc_host "${VSD_SFXC}")
+endif()
+
+# ------------------------------------------------------ shaders -> a package
+# vsd.slang cooked to WGSL, with its passes, bindings, vertex inputs and
+# state, as the native build cooks it to SPIR-V. VSD_WEB flips clip-space y
+# (WebGPU's framebuffer is y-down where Vulkan's is y-up after its viewport)
+# and drops the extended gather the Vulkan build asks for; there is no
+# multiview, so one view per pass.
 set(VSD_SITE_DIR "${CMAKE_CURRENT_BINARY_DIR}/site")
-set(VSD_WGSL_DIR "${CMAKE_CURRENT_BINARY_DIR}/wgsl")
-file(MAKE_DIRECTORY "${VSD_WGSL_DIR}" "${VSD_SITE_DIR}")
+file(MAKE_DIRECTORY "${VSD_SITE_DIR}")
 set(VSD_SHADER_SOURCE "${VSD_LIB}/shaders/vsd.slang")
-set(VSD_WGSL_FILES "")
-foreach(entry IN LISTS VSD_WGSL_ENTRIES)
-    set(out "${VSD_WGSL_DIR}/${entry}.wgsl")
-    add_custom_command(
-        OUTPUT "${out}"
-        COMMAND ${SLANGC_EXE} "${VSD_SHADER_SOURCE}" -target wgsl -entry ${entry}
-                -DVSD_WEB -DVSD_NO_MULTIVIEW -matrix-layout-column-major
-                -warnings-disable 31000,39001 -O2 -o "${out}"
-        DEPENDS "${VSD_SHADER_SOURCE}"
-        COMMENT "slangc ${entry} -> ${entry}.wgsl"
-        VERBATIM)
-    list(APPEND VSD_WGSL_FILES "${out}")
-endforeach()
-add_custom_target(wgsl DEPENDS ${VSD_WGSL_FILES})
+set(VSD_PACKAGE "${CMAKE_CURRENT_BINARY_DIR}/vsd_web.sfxpkg")
+add_custom_command(
+    OUTPUT "${VSD_PACKAGE}"
+    COMMAND "${VSD_SFXC}" -O2 -matrix-layout-column-major --target wgsl
+            -DVSD_WEB -DVSD_NO_MULTIVIEW "${VSD_SHADER_SOURCE}"
+            -o "${VSD_PACKAGE}" --depfile "${VSD_PACKAGE}.d"
+    DEPENDS ${VSD_SFXC_DEPENDS} "${VSD_SHADER_SOURCE}"
+    DEPFILE "${VSD_PACKAGE}.d"
+    COMMENT "sfxc vsd.slang -> vsd_web.sfxpkg"
+    VERBATIM)
+add_custom_target(shader_package DEPENDS "${VSD_PACKAGE}")
 
 # --------------------------------------------------------------------- program
 add_executable(demo
@@ -109,14 +148,14 @@ add_executable(demo
     "${VSD_LIB}/src/vsd/properties.cpp"
     "${VSD_ROOT}/src/web/web_gpu.cpp"
     "${VSD_ROOT}/src/web/web_renderer.cpp")
-add_dependencies(demo wgsl)
+add_dependencies(demo shader_package)
 target_include_directories(demo PRIVATE "${VSD_ROOT}/src" "${VSD_LIB}/src")
 target_link_libraries(demo PRIVATE
-    imgui_web Vulkan::Headers glm::glm props::props nlohmann_json::nlohmann_json cgltf stb_image
+    imgui_web sfx::wgpu Vulkan::Headers glm::glm props::props nlohmann_json::nlohmann_json cgltf stb_image
     meshoptimizer)
 # The page mounts the assets at /assets (see the --preload-file lines below).
 target_compile_definitions(demo PRIVATE ASSET_SOURCE_DIR="/assets")
-target_compile_options(demo PRIVATE ${VSD_PORTS} -fwasm-exceptions
+target_compile_options(demo PRIVATE ${VSD_PORTS}
     -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
     # glm 1.0.1's half-float code, not ours.
     -Wno-unsequenced-volatile)
@@ -128,7 +167,7 @@ target_compile_options(demo PRIVATE ${VSD_PORTS} -fwasm-exceptions
 set(VSD_PRELOAD
     "SHELL:--preload-file ${VSD_ROOT}/assets/scenes@/assets/scenes"
     "SHELL:--preload-file ${VSD_ROOT}/assets/models/monument.gltf@/assets/models/monument.gltf"
-    "SHELL:--preload-file ${VSD_WGSL_DIR}@/shaders")
+    "SHELL:--preload-file ${VSD_PACKAGE}@/shaders/vsd_web.sfxpkg")
 target_link_options(demo PRIVATE
     ${VSD_PORTS}
     -fwasm-exceptions
@@ -142,7 +181,7 @@ set_target_properties(demo PROPERTIES
     SUFFIX ".js"
     RUNTIME_OUTPUT_DIRECTORY "${VSD_SITE_DIR}"
     # Preloaded files are packed at link time: relink when any of them change.
-    LINK_DEPENDS "${VSD_WGSL_FILES}")
+    LINK_DEPENDS "${VSD_PACKAGE}")
 
 # The scene picker's list, and the scene files themselves, which the page
 # reads to find the sample models a scene places before the demo starts.

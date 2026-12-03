@@ -33,8 +33,8 @@ jobs:
           version: 7.0.1
           actions-cache-folder: emsdk-cache
 
-      # slangc is not installed: cmake/Slang.cmake fetches the pinned release
-      # for the runner.
+      # The build compiles sfxc for the runner, which fetches the pinned Slang
+      # SDK; the runner's g++ builds it.
       - name: Configure
         run: emcmake cmake -S web -B build-web -G Ninja -DCMAKE_BUILD_TYPE=Release
 

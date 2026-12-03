@@ -9,5 +9,5 @@
 include(FetchContent)
 FetchContent_Declare(vsd_render
     GIT_REPOSITORY https://github.com/bagobor/vsd-render.git
-    GIT_TAG        93df746332bc33a91bbcf888eabbe49ea3e2947d
+    GIT_TAG        7bbd69c9f21748fc1997aa58e41c73880e908a81
     ${VSD_RENDER_FETCH_OPTIONS})
